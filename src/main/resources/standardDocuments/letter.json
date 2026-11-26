@@ -1,0 +1,35 @@
+{
+  "version": "2.0",
+  "name": "Письмо",
+  "pages": [{ "id": 1, "width": 794, "height": 1123, "unit": "px", "orientation": "portrait" }],
+  "blocks": [
+    {
+      "id": 1, "type": "text", "pageId": 1,
+      "x": 40, "y": 40, "width": 714, "height": 30,
+      "text": "Организация", "src": null, "zIndex": 1,
+      "editable": true, "opacity": 100, "repeatInDocument": false,
+      "style": { "fontFamily": "Times New Roman", "fontSize": 14, "bold": true, "italic": false, "underline": false, "strikethrough": false, "align": "center", "lineSpacing": 1.0, "bgColor": "transparent", "textColor": "#333333" }
+    },
+    {
+      "id": 2, "type": "text", "pageId": 1,
+      "x": 40, "y": 80, "width": 714, "height": 30,
+      "text": "Исходящий № _____", "src": null, "zIndex": 2,
+      "editable": true, "opacity": 100, "repeatInDocument": false,
+      "style": { "fontFamily": "Times New Roman", "fontSize": 12, "bold": false, "italic": false, "underline": false, "strikethrough": false, "align": "left", "lineSpacing": 1.0, "bgColor": "transparent", "textColor": "#333333" }
+    },
+    {
+      "id": 3, "type": "text", "pageId": 1,
+      "x": 40, "y": 120, "width": 714, "height": 60,
+      "text": "Кому: ____________________\nОт: ______________________", "src": null, "zIndex": 3,
+      "editable": true, "opacity": 100, "repeatInDocument": false,
+      "style": { "fontFamily": "Times New Roman", "fontSize": 12, "bold": false, "italic": false, "underline": false, "strikethrough": false, "align": "left", "lineSpacing": 1.5, "bgColor": "transparent", "textColor": "#333333" }
+    },
+    {
+      "id": 4, "type": "text", "pageId": 1,
+      "x": 40, "y": 220, "width": 714, "height": 30,
+      "text": "Текст письма:", "src": null, "zIndex": 4,
+      "editable": true, "opacity": 100, "repeatInDocument": false,
+      "style": { "fontFamily": "Times New Roman", "fontSize": 14, "bold": true, "italic": false, "underline": false, "strikethrough": false, "align": "left", "lineSpacing": 1.0, "bgColor": "transparent", "textColor": "#333333" }
+    }
+  ]
+}

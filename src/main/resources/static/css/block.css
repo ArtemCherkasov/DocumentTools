@@ -54,6 +54,15 @@
     display: none;
 }
 
+/* Locked blocks (editable = false) */
+.block.block-locked {
+    cursor: default;
+}
+
+.block.block-locked:hover {
+    border-color: transparent;
+}
+
 /* Image blocks */
 .block.image-block {
     padding: 0;

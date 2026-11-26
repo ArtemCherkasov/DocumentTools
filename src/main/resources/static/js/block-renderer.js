@@ -1,22 +1,16 @@
 /**
  * block-renderer.js — Translates model blocks into DOM elements
  *
- * Each block is an absolutely-positioned <div> inside #page.  This module
- * handles creation, geometry updates, style application, handle rendering,
- * and text synchronisation.  It does NOT handle events (those live in
- * block-drag.js, block-resize.js, block-edit.js).
+ * Handles creation, geometry updates, style application, handle rendering,
+ * table rendering, opacity, editable enforcement, and text synchronisation.
  */
 
-/** Resize-handle directions in clockwise order starting from top-left */
 const HANDLE_DIRECTIONS = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
 
-/**
- * BlockRenderer
- */
 export class BlockRenderer {
 
     /**
-     * @param {jQuery} $page — jQuery-wrapped #page element
+     * @param {jQuery} $page — jQuery-wrapped page element
      */
     constructor($page) {
         this.$page = $page;
@@ -24,10 +18,6 @@ export class BlockRenderer {
 
     /**
      * Render (or update) a single block in the DOM.
-     * @param {Object}  block           — model block
-     * @param {boolean} isSelected      — whether the block is selected
-     * @param {boolean} [isEditing]     — whether the block is being text-edited
-     * @returns {jQuery} the block element
      */
     renderBlock(block, isSelected, isEditing = false) {
         let $el = this.$page.find(`.block[data-block-id="${block.id}"]`);
@@ -39,13 +29,18 @@ export class BlockRenderer {
 
         this.applyGeometry($el, block);
         this.applyStyle($el, block.style);
+        this.applyOpacity($el, block);
         this.syncText($el, block, isEditing);
+
+        // Editable enforcement
+        const editable = block.editable !== false;
+        $el.toggleClass('block-locked', !editable);
 
         // Selection + handles
         $el.toggleClass('selected', isSelected);
         $el.toggleClass('editing', isEditing);
 
-        if (isSelected && !isEditing) {
+        if (isSelected && !isEditing && editable) {
             this.renderHandles($el);
         } else {
             $el.find('.resize-handle').remove();
@@ -54,81 +49,129 @@ export class BlockRenderer {
         return $el;
     }
 
-    /**
-     * Create the base DOM element for a block.
-     * @private
-     */
     _createBlockEl(block) {
         const $el = $('<div>')
             .addClass('block')
-            .attr('data-block-id', block.id);
+            .attr('data-block-id', block.id)
+            .attr('data-page-id', block.pageId);
 
         if (block.type === 'image') {
             $el.addClass('image-block');
             $el.append($('<img>'));
+        } else if (block.type === 'table') {
+            $el.addClass('table-block');
+            this._renderTableContent($el, block);
         }
 
         return $el;
     }
 
-    /**
-     * Apply position and size to the block element.
-     * @param {jQuery} $el
-     * @param {Object} block
-     */
     applyGeometry($el, block) {
         $el.css({
-            left:    block.x + 'px',
-            top:     block.y + 'px',
-            width:   block.width + 'px',
-            height:  block.height + 'px',
+            left:      block.x + 'px',
+            top:       block.y + 'px',
+            width:     block.width + 'px',
+            height:    block.height + 'px',
             'z-index': block.zIndex || 1
         });
     }
 
-    /**
-     * Apply font / text / background styles from the style object.
-     * @param {jQuery} $el
-     * @param {Object} style
-     */
     applyStyle($el, style) {
-        // Combine text-decoration flags
         const decorations = [];
         if (style.underline)     decorations.push('underline');
         if (style.strikethrough) decorations.push('line-through');
 
         $el.css({
-            'font-family':     style.fontFamily,
-            'font-size':       style.fontSize + 'px',
-            'font-weight':     style.bold ? '700' : '400',
-            'font-style':      style.italic ? 'italic' : 'normal',
-            'text-decoration': decorations.join(' ') || 'none',
-            'text-align':      style.align,
-            'line-height':     style.lineSpacing,
+            'font-family':      style.fontFamily,
+            'font-size':        style.fontSize + 'px',
+            'font-weight':      style.bold ? '700' : '400',
+            'font-style':       style.italic ? 'italic' : 'normal',
+            'text-decoration':  decorations.join(' ') || 'none',
+            'text-align':       style.align,
+            'line-height':      style.lineSpacing,
             'background-color': style.bgColor === 'transparent' ? 'transparent' : style.bgColor,
-            'color':           style.textColor
+            'color':            style.textColor
         });
     }
 
-    /**
-     * Sync text content from model to DOM (only when not editing).
-     * @param {jQuery}  $el
-     * @param {Object}  block
-     * @param {boolean} isEditing
-     */
+    applyOpacity($el, block) {
+        const opacity = (block.opacity ?? 100) / 100;
+        $el.css('opacity', opacity);
+    }
+
     syncText($el, block, isEditing = false) {
         if (block.type === 'image') {
             $el.find('img').attr('src', block.src || '');
             return;
         }
-        if (isEditing) return; // don't clobber the contenteditable session
+        if (block.type === 'table') {
+            if (!isEditing) this._renderTableContent($el, block);
+            return;
+        }
+        if (isEditing) return;
         $el.text(block.text || '');
     }
 
     /**
-     * Append 8 resize handles to a block element (replacing any existing).
-     * @param {jQuery} $el
+     * Render table content (rows, cols, cells, borders).
+     * @private
      */
+    _renderTableContent($el, block) {
+        $el.empty();
+
+        const rows = block.rows || 1;
+        const cols = block.cols || 1;
+        const borderWidth = block.borderWidth ?? 1;
+        const colRatios = block.columnRatios || [];
+        const rowRatios = block.rowRatios || [];
+        const cells = block.cells || [];
+
+        const $table = $('<table>').addClass('block-table');
+
+        // Apply border style
+        const borderCss = borderWidth > 0
+            ? `${borderWidth}px solid #999`
+            : 'none';
+        $table.css('border-collapse', 'collapse');
+
+        for (let r = 0; r < rows; r++) {
+            const $tr = $('<tr>');
+            const rowH = (rowRatios[r] || (1 / rows)) * 100;
+
+            for (let c = 0; c < cols; c++) {
+                const idx = r * cols + c;
+                const cell = cells[idx] || { text: '', style: {} };
+                const colW = (colRatios[c] || (1 / cols)) * 100;
+
+                const $td = $('<td>')
+                    .addClass('block-table-cell')
+                    .attr('data-row', r)
+                    .attr('data-col', c)
+                    .text(cell.text || '');
+
+                $td.css({
+                    'border': borderCss,
+                    'width':  colW + '%',
+                    'height': rowH + '%'
+                });
+
+                // Apply cell style
+                const s = cell.style || block.style || {};
+                if (s.fontFamily)  $td.css('font-family', s.fontFamily);
+                if (s.fontSize)    $td.css('font-size', s.fontSize + 'px');
+                if (s.bold)        $td.css('font-weight', '700');
+                if (s.italic)      $td.css('font-style', 'italic');
+                if (s.textColor)   $td.css('color', s.textColor);
+                if (s.align)       $td.css('text-align', s.align);
+
+                $tr.append($td);
+            }
+            $table.append($tr);
+        }
+
+        $el.append($table);
+    }
+
     renderHandles($el) {
         $el.find('.resize-handle').remove();
 
@@ -141,26 +184,14 @@ export class BlockRenderer {
         });
     }
 
-    /**
-     * Remove a block's DOM element.
-     * @param {number} id
-     */
     removeBlockEl(id) {
         this.$page.find(`.block[data-block-id="${id}"]`).remove();
     }
 
-    /**
-     * Remove all block elements from the page.
-     */
     clearAll() {
         this.$page.find('.block').remove();
     }
 
-    /**
-     * Find the block element by id.
-     * @param   {number} id
-     * @returns {jQuery}
-     */
     getBlockEl(id) {
         return this.$page.find(`.block[data-block-id="${id}"]`);
     }

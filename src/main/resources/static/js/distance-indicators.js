@@ -1,26 +1,21 @@
 /**
- * distance-indicators.js �� Renders px distance labels from page edges
+ * distance-indicators.js — Renders px distance labels from page edges
  *
- * When a block is selected, two indicators appear:
- *   - Horizontal: from page left edge (x=0) to block left edge, labeled "{x}px"
- *   - Vertical:   from page top  edge (y=0) to block top  edge, labeled "{y}px"
- *
- * Indicators are light gray dashed lines with arrowheads, matching the
- * reference design.  They update live during drag and resize.
+ * Works with the multi-page layout by attaching indicators to the correct
+ * page element based on the block's pageId.
  */
 
 export class DistanceIndicators {
 
     /**
-     * @param {jQuery} $page — jQuery-wrapped #page element
+     * @param {PageView} pageView — needed to find the correct page element
      */
-    constructor($page) {
-        this.$page = $page;
+    constructor(pageView) {
+        this.pageView = pageView;
     }
 
     /**
      * Show (or update) distance indicators for a block.
-     * @param {Object} block
      */
     show(block) {
         this._showHorizontal(block);
@@ -31,26 +26,34 @@ export class DistanceIndicators {
      * Remove all distance indicators.
      */
     hide() {
-        this.$page.find('.distance-indicator').remove();
+        this.pageView.getContainer().find('.distance-indicator').remove();
     }
 
     /**
-     * Horizontal indicator: spans from x=0 to x=block.x at y=block.y
+     * Get the page element for a block (active page as fallback).
      * @private
      */
+    _getPageEl(block) {
+        let $page = this.pageView.getPageElement(block.pageId);
+        if (!$page || !$page.length) $page = this.pageView.getActivePageElement();
+        return $page;
+    }
+
     _showHorizontal(block) {
-        let $ind = this.$page.find('.distance-indicator.horizontal');
+        const $page = this._getPageEl(block);
+        if (!$page) return;
+
+        let $ind = $page.find('.distance-indicator.horizontal');
 
         if ($ind.length === 0) {
             $ind = this._createIndicator('horizontal');
-            this.$page.append($ind);
+            $page.append($ind);
         }
 
         const length = block.x;
         const y      = block.y;
         const label  = `${Math.round(length)}px`;
 
-        // Position the container
         $ind.css({
             left: '0px',
             top:  y + 'px',
@@ -58,42 +61,36 @@ export class DistanceIndicators {
             height: '0px'
         });
 
-        // Update line (dashed border-top) and label
         $ind.find('.ind-line').css({ width: length + 'px' });
         $ind.find('.ind-label').text(label);
 
-        // Position label at center
-        const labelWidth = label.length * 6 + 6; // approximate
+        const labelWidth = label.length * 6 + 6;
         $ind.find('.ind-label').css({
             left: (length / 2 - labelWidth / 2) + 'px',
             top:  '-8px'
         });
 
-        // Arrowheads
         $ind.find('.arrow-left').css({  left: '0px',           top: '-3px' });
         $ind.find('.arrow-right').css({ left: (length - 4) + 'px', top: '-3px' });
 
-        // Hide if distance is negligible
         $ind.toggle(length > 5);
     }
 
-    /**
-     * Vertical indicator: spans from y=0 to y=block.y at x=block.x
-     * @private
-     */
     _showVertical(block) {
-        let $ind = this.$page.find('.distance-indicator.vertical');
+        const $page = this._getPageEl(block);
+        if (!$page) return;
+
+        let $ind = $page.find('.distance-indicator.vertical');
 
         if ($ind.length === 0) {
             $ind = this._createIndicator('vertical');
-            this.$page.append($ind);
+            $page.append($ind);
         }
 
         const length = block.y;
         const x      = block.x;
         const label  = `${Math.round(length)}px`;
 
-        // Position the container
         $ind.css({
             left: x + 'px',
             top:  '0px',
@@ -101,11 +98,9 @@ export class DistanceIndicators {
             height: length + 'px'
         });
 
-        // Update line (dashed border-left) and label
         $ind.find('.ind-line').css({ height: length + 'px' });
         $ind.find('.ind-label').text(label);
 
-        // Position label at center, rotated
         const labelHeight = label.length * 6 + 6;
         $ind.find('.ind-label').css({
             left: '-8px',
@@ -114,18 +109,12 @@ export class DistanceIndicators {
             'transform-origin': 'center center'
         });
 
-        // Arrowheads
         $ind.find('.arrow-up').css({   left: '-3px', top: '0px' });
         $ind.find('.arrow-down').css({ left: '-3px', top: (length - 4) + 'px' });
 
-        // Hide if distance is negligible
         $ind.toggle(length > 5);
     }
 
-    /**
-     * Create a distance indicator DOM element with line, label, and arrows.
-     * @private
-     */
     _createIndicator(orientation) {
         const $ind = $('<div>')
             .addClass('distance-indicator')

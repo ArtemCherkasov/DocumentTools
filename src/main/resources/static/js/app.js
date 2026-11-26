@@ -3,22 +3,6 @@
  *
  * Imports all modules, instantiates them in the correct order, wires model
  * events to view updates, and provides the initial render.
- *
- * Module dependency graph:
- *
- *   constants ─────────────────────────────────────────┐
- *       │                                               │
- *   document-model                                    block-renderer
- *       │                                               │
- *   page-view ─── block-renderer                      page-view
- *       │                                               │
- *   distance-indicators                               selection
- *       │                                               │
- *   selection ─── block-drag ─── block-resize ─── block-edit
- *       │                                               │
- *   toolbar-controller ─── left-panel-controller     json-serializer
- *                                                       │
- *                                                     app.js
  */
 
 import { DocumentModel }       from './document-model.js';
@@ -31,22 +15,20 @@ import { BlockEdit }           from './block-edit.js';
 import { ToolbarController }   from './toolbar-controller.js';
 import { LeftPanelController } from './left-panel-controller.js';
 import { ContextMenu }         from './context-menu.js';
+import { buildBlockMenu, buildPageMenu } from './context-menu-builders.js';
+import { NewDocumentModal }    from './new-document-modal.js';
 import { exposeGlobalExport }  from './json-serializer.js';
 
-/**
- * Initialise the application.
- * Called on $(document).ready().
- */
 function init() {
     // ── Core model ──
     const model = new DocumentModel();
 
-    // ── Page view (owns BlockRenderer) ──
-    const $page    = $('#page');
-    const pageView = new PageView($page, model);
+    // ── Page view (multi-page, owns BlockRenderers) ──
+    const $container = $('#pages-container');
+    const pageView   = new PageView($container, model);
 
-    // ── Distance indicators ──
-    const indicators = new DistanceIndicators($page);
+    // ── Distance indicators (needs pageView for multi-page) ──
+    const indicators = new DistanceIndicators(pageView);
 
     // ── Selection manager ──
     const selection = new SelectionManager(model, pageView, indicators);
@@ -60,33 +42,43 @@ function init() {
     const $toolbar = $('#toolbar');
     const toolbar  = new ToolbarController($toolbar, model, pageView);
 
+    // ── New document modal ──
+    const newDocumentModal = new NewDocumentModal(model, pageView);
+
     // ── Left panel ──
     const $panel = $('#left-panel');
-    new LeftPanelController($panel, model, pageView, selection, indicators);
+    new LeftPanelController($panel, model, pageView, selection, indicators, newDocumentModal);
 
-    // ── Context menu (reusable, currently wired to all blocks) ──
+    // ── Context menu (reusable) ──
     const contextMenu = new ContextMenu();
 
-    $page.on('contextmenu', '.block', (e) => {
+    // Block context menu (right-click on a block)
+    $container.on('contextmenu', '.block', (e) => {
         e.preventDefault();
         const id = $(e.currentTarget).data('block-id');
-        contextMenu.show(e.clientX, e.clientY, [
-            {
-                label:  'Удалить',
-                action: () => model.removeBlock(id)
-            }
-        ]);
+        const block = model.getBlock(id);
+        if (!block) return;
+        const items = buildBlockMenu(model, block, pageView);
+        contextMenu.show(e.clientX, e.clientY, items);
+    });
+
+    // Page context menu (right-click on empty page area)
+    $container.on('contextmenu', '.page', (e) => {
+        // Only fire if clicking directly on the page, not on a block
+        if (e.target !== e.currentTarget) return;
+        e.preventDefault();
+        const pageId = $(e.currentTarget).data('page-id');
+        const items = buildPageMenu(model, pageId);
+        contextMenu.show(e.clientX, e.clientY, items);
     });
 
     // ── Model event wiring ──
 
-    // 'select' → update selection visuals, indicators, and toolbar sync
     model.on('select', (id) => {
         selection.onSelectionChange(id);
         toolbar.syncToolbar();
     });
 
-    // 'change' → for remove events, clean up DOM; for add/update, re-render
     model.on('change', (info) => {
         if (info.type === 'remove') {
             pageView.removeBlock(info.id);
@@ -94,26 +86,35 @@ function init() {
         } else if (info.type === 'add') {
             pageView.renderAll();
             indicators.show(info.block);
+        } else if (info.type === 'page-add' || info.type === 'page-remove') {
+            pageView.renderPages();
+        } else if (info.type === 'page-update') {
+            pageView.updatePageGeometry(info.page.id);
+            pageView.renderAll();
+        } else if (info.type === 'load') {
+            pageView.renderPages();
         }
         // 'update' events are handled directly by the interaction modules
-        // (they call pageView.renderBlock() for live feedback).
     });
 
-    // ── Empty-page click → deselect ──
+    model.on('select-page', () => {
+        pageView.renderAll();
+    });
+
+    // ── Empty-page click → deselect + set active page ──
     pageView.bindEmptyClick(() => {
         selection.deselect();
     });
 
-    // ── Expose JSON export for debugging / future upload ──
+    // ── Expose JSON export for debugging ──
     exposeGlobalExport(model);
 
     // ── Initial render ──
-    pageView.renderAll();
+    pageView.renderPages();
     toolbar.syncToolbar();
 
     console.log('DocumentTools editor initialised.');
     console.log('Tip: call exportDocument() in the console to inspect the document JSON.');
 }
 
-// ── Boot ──
 $(document).ready(init);

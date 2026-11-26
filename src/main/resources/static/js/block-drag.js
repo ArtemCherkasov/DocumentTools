@@ -1,62 +1,51 @@
 /**
  * block-drag.js — Block drag (move) handler
  *
- * Uses jQuery event delegation on #page.  When the user mousedowns on a
- * block (but not on a resize handle and not while editing), the block
- * becomes draggable.  Mouse position deltas are applied to x/y and clamped
- * to page bounds.
+ * Uses jQuery event delegation on #pages-container. Supports cross-page
+ * dragging — when the block's top-left corner moves over a different page,
+ * the block's pageId is updated and coordinates recalculated.
+ * Respects the editable flag — locked blocks cannot be dragged.
  */
-
-import { PAGE_WIDTH, PAGE_HEIGHT } from './constants.js';
 
 export class BlockDrag {
 
-    /**
-     * @param {DocumentModel} model
-     * @param {PageView}      pageView
-     * @param {SelectionManager} selection
-     * @param {DistanceIndicators} indicators
-     */
     constructor(model, pageView, selection, indicators) {
-        this.model    = model;
-        this.pageView = pageView;
+        this.model     = model;
+        this.pageView  = pageView;
         this.selection = selection;
         this.indicators = indicators;
 
-        /** @type {Object|null} drag state */
         this._drag = null;
 
         this._bind();
     }
 
-    /**
-     * Wire jQuery event handlers.
-     * @private
-     */
     _bind() {
-        const $page = this.pageView.getPage();
+        const $container = this.pageView.getContainer();
 
-        // Start drag on mousedown on a block (not on a handle, not while editing)
-        $page.on('mousedown', '.block', (e) => {
-            if ($(e.target).hasClass('resize-handle')) return; // let resize handler deal with it
+        // Start drag on mousedown on a block
+        $container.on('mousedown', '.block', (e) => {
+            if ($(e.target).hasClass('resize-handle')) return;
+            if ($(e.target).hasClass('block-table-cell')) return; // let cell editing work
 
             const id = $(e.currentTarget).data('block-id');
             const block = this.model.getBlock(id);
             if (!block) return;
-            if (this.pageView.isEditing(id)) return; // no drag while editing
+            if (block.editable === false) return; // locked
+            if (this.pageView.isEditing(id)) return;
 
-            // Select the block
             this.selection.select(id);
 
             this._drag = {
                 id,
-                startX: e.clientX,
-                startY: e.clientY,
-                origX:  block.x,
-                origY:  block.y
+                startX:      e.clientX,
+                startY:      e.clientY,
+                origX:        block.x,
+                origY:        block.y,
+                origPageId:   block.pageId
             };
 
-            e.preventDefault(); // prevent text selection
+            e.preventDefault();
         });
 
         // Mousemove — update block position
@@ -72,16 +61,48 @@ export class BlockDrag {
             let newX = this._drag.origX + dx;
             let newY = this._drag.origY + dy;
 
+            // Check if block moved to a different page (cross-page drag)
+            const $currentPage = this.pageView.getPageElement(block.pageId);
+            if ($currentPage && $currentPage.length) {
+                const pageRect = $currentPage[0].getBoundingClientRect();
+
+                // If the block's top-left corner is outside the current page
+                if (newX < 0 || newY < 0 || newX > pageRect.width || newY > pageRect.height) {
+                    // Find which page the cursor is over
+                    this.pageView.pageElements.forEach(($page, pageId) => {
+                        const rect = $page[0].getBoundingClientRect();
+                        if (e.clientX >= rect.left && e.clientX <= rect.right &&
+                            e.clientY >= rect.top  && e.clientY <= rect.bottom) {
+                            if (pageId !== block.pageId) {
+                                // Switch to new page
+                                const oldRect = $currentPage[0].getBoundingClientRect();
+                                newX = this._drag.origX + dx; // keep absolute
+                                newY = this._drag.origY + dy;
+                                // Recalculate relative to new page
+                                newX = e.clientX - rect.left;
+                                newY = e.clientY - rect.top;
+                                this.model.updateBlock(this._drag.id, { pageId });
+                                this.pageView.renderAll();
+                            }
+                        }
+                    });
+                }
+            }
+
+            // Get current page dimensions for clamping
+            const page = this.model.getPage(block.pageId);
+            const pageW = page ? page.width  : 794;
+            const pageH = page ? page.height : 1123;
+
             // Clamp to page bounds
-            newX = Math.max(0, Math.min(newX, PAGE_WIDTH  - block.width));
-            newY = Math.max(0, Math.min(newY, PAGE_HEIGHT - block.height));
+            newX = Math.max(0, Math.min(newX, pageW - block.width));
+            newY = Math.max(0, Math.min(newY, pageH - block.height));
 
             this.model.updateBlock(this._drag.id, { x: newX, y: newY });
             this.pageView.renderBlock(this._drag.id);
             this.indicators.show(this.model.getBlock(this._drag.id));
         });
 
-        // Mouseup — end drag
         $(document).on('mouseup', () => {
             this._drag = null;
         });

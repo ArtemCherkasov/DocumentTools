@@ -48,8 +48,15 @@
     font-size: 9px;
 }
 
-/* Non-functional placeholder buttons */
+/* Non-functional placeholder buttons (kept for future use) */
 .tool-btn.placeholder {
     opacity: 0.5;
     cursor: default;
+}
+
+/* JSON button icon styling */
+#copyJsonBtn .tool-icon {
+    font-size: 20px;
+    font-weight: bold;
+    font-family: monospace;
 }

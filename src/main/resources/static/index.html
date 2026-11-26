@@ -13,6 +13,8 @@
     <link rel="stylesheet" href="css/block.css">
     <link rel="stylesheet" href="css/indicators.css">
     <link rel="stylesheet" href="css/context-menu.css">
+    <link rel="stylesheet" href="css/modal.css">
+    <link rel="stylesheet" href="css/table.css">
 </head>
 <body>
     <div id="app">
@@ -133,14 +135,20 @@
 
             <!-- LEFT PANEL — insert tools -->
             <div id="left-panel">
+                <!-- 0. New document -->
+                <button class="tool-btn" id="newDocumentBtn">
+                    <span class="tool-icon">📄</span>
+                    <span class="tool-label">Новый документ</span>
+                </button>
+
                 <!-- 1. Insert text block (functional) -->
                 <button class="tool-btn" id="insertTextBlockBtn">
                     <span class="tool-icon">📝</span>
                     <span class="tool-label">Текстовое поле <span class="chevron">▾</span></span>
                 </button>
 
-                <!-- 2. Insert table (placeholder) -->
-                <button class="tool-btn placeholder" id="insertTableBtn">
+                <!-- 2. Insert table (functional) -->
+                <button class="tool-btn" id="insertTableBtn">
                     <span class="tool-icon">⊞</span>
                     <span class="tool-label">Таблица <span class="chevron">▾</span></span>
                 </button>
@@ -151,22 +159,28 @@
                     <span class="tool-label">Рисунки <span class="chevron">▾</span></span>
                 </button>
 
-                <!-- 4. Insert page (placeholder) -->
-                <button class="tool-btn placeholder" id="insertPageBtn">
-                    <span class="tool-icon">📄</span>
-                    <span class="tool-label">Страницы <span class="chevron">▾</span></span>
+                <!-- 4. Insert page (functional) -->
+                <button class="tool-btn" id="insertPageBtn">
+                    <span class="tool-icon">📑</span>
+                    <span class="tool-label">Страницы</span>
                 </button>
 
-                <!-- 5. Export to PDF -->
+                <!-- 5. Copy JSON to clipboard -->
+                <button class="tool-btn" id="copyJsonBtn">
+                    <span class="tool-icon">{ }</span>
+                    <span class="tool-label">JSON</span>
+                </button>
+
+                <!-- 6. Export to PDF -->
                 <button class="tool-btn" id="exportPdfBtn">
                     <span class="tool-icon">📥</span>
                     <span class="tool-label">PDF</span>
                 </button>
             </div>
 
-            <!-- CANVAS CONTAINER — holds the A4 page -->
+            <!-- CANVAS CONTAINER — holds one or more A4 pages -->
             <div id="canvas-container">
-                <div id="page"></div>
+                <div id="pages-container"></div>
             </div>
         </div>
     </div>

@@ -1,6 +1,6 @@
 /* ==========================================================================
-   page.css — Canvas container (the "desk") and the A4 page surface
-   Page is a positioned container; blocks are absolutely-positioned children
+   page.css — Canvas container (the "desk") and A4 page surfaces
+   Multiple pages are stacked vertically in #pages-container.
    ========================================================================== */
 
 #canvas-container {
@@ -13,7 +13,14 @@
     padding: 30px;
 }
 
-#page {
+#pages-container {
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+    align-items: center;
+}
+
+.page {
     position: relative;
     width: var(--page-width);
     height: var(--page-height);
@@ -21,4 +28,9 @@
     border: 1px solid var(--color-page-border);
     flex-shrink: 0;
     box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
+}
+
+.page.active-page {
+    border-color: var(--color-select);
+    box-shadow: 0 0 0 2px var(--color-select), 0 1px 4px rgba(0, 0, 0, 0.08);
 }

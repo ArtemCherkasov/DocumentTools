@@ -40,6 +40,22 @@ export const COLOR_PALETTE = [
     '#FF00FF', '#800080', '#A8D8EA', '#ADD8E6', '#F0E68C', '#FFE4E1'
 ];
 
+/** Default block-level properties */
+export const DEFAULT_EDITABLE          = true;
+export const DEFAULT_OPACITY           = 100;
+export const DEFAULT_REPEAT_IN_DOCUMENT = false;
+
+/** Page orientation */
+export const DEFAULT_ORIENTATION = 'portrait'; // 'portrait' | 'landscape'
+
+/** Table defaults */
+export const DEFAULT_BORDER_WIDTH = 1;
+export const DEFAULT_TABLE_ROWS  = 3;
+export const DEFAULT_TABLE_COLS  = 2;
+
+/** Schema version */
+export const SCHEMA_VERSION = '2.0';
+
 /**
  * Default style applied to every new block.
  * Each property can be overridden per-block via DocumentModel.updateBlock().

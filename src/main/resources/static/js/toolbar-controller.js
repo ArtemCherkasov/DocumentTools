@@ -144,6 +144,7 @@ export class ToolbarController {
         this.$toolbar.find(selector).on('click', (e) => {
             const block = this.model.getSelected();
             if (!block) return;
+            if (block.editable === false) return; // locked block
             const newVal = !block.style[styleKey];
             this._applyStyle({ [styleKey]: newVal });
         });
@@ -183,6 +184,7 @@ export class ToolbarController {
     _applyStyle(stylePatch) {
         const block = this.model.getSelected();
         if (!block) return;
+        if (block.editable === false) return; // locked block
         this.model.updateBlock(block.id, { style: stylePatch });
         this.pageView.renderBlock(block.id);
         this.syncToolbar();
@@ -196,6 +198,7 @@ export class ToolbarController {
     _adjustFontSize(delta) {
         const block = this.model.getSelected();
         if (!block) return;
+        if (block.editable === false) return; // locked block
         const newSize = Math.max(1, block.style.fontSize + delta);
         this._applyStyle({ fontSize: newSize });
     }

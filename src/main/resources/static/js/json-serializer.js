@@ -32,6 +32,30 @@ export function getSerializedJSON(model) {
 }
 
 /**
+ * Copy the full document JSON to the system clipboard.
+ * Uses the async Clipboard API with a fallback to a temporary textarea.
+ * @param   {DocumentModel} model
+ * @returns {Promise<boolean>} true if copy succeeded
+ */
+export async function copyJsonToClipboard(model) {
+    const json = getSerializedJSON(model);
+    try {
+        await navigator.clipboard.writeText(json);
+        return true;
+    } catch (e) {
+        // Fallback for older browsers / non-secure contexts
+        const $ta = $('<textarea>')
+            .val(json)
+            .css({ position: 'fixed', left: '-9999px' })
+            .appendTo('body');
+        $ta[0].select();
+        const ok = document.execCommand('copy');
+        $ta.remove();
+        return ok;
+    }
+}
+
+/**
  * Convenience: expose a global debug function so the browser console can
  * inspect the current document state:  console.log(exportDocument())
  * @param {DocumentModel} model

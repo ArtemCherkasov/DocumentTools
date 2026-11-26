@@ -1,18 +1,13 @@
 /**
  * block-resize.js — Block resize handler (8 handles)
  *
- * Uses jQuery event delegation on #page.  When the user mousedowns on a
- * .resize-handle, the parent block becomes resizable in that direction.
- * Geometry is updated live and clamped to minimum sizes and page bounds.
+ * Uses jQuery event delegation on #pages-container. Respects the editable
+ * flag — locked blocks cannot be resized. Uses dynamic page dimensions
+ * for clamping instead of static constants.
  */
 
-import { PAGE_WIDTH, PAGE_HEIGHT, MIN_BLOCK_WIDTH, MIN_BLOCK_HEIGHT } from './constants.js';
+import { MIN_BLOCK_WIDTH, MIN_BLOCK_HEIGHT } from './constants.js';
 
-/**
- * Resize logic per direction.
- * Each function receives (orig, dx, dy) where orig = {x, y, w, h}
- * and returns {x, y, w, h}.
- */
 const RESIZERS = {
     nw: (o, dx, dy) => ({ x: o.x + dx, y: o.y + dy, w: o.w - dx, h: o.h - dy }),
     n:  (o, dx, dy) => ({ x: o.x,      y: o.y + dy, w: o.w,      h: o.h - dy }),
@@ -26,32 +21,21 @@ const RESIZERS = {
 
 export class BlockResize {
 
-    /**
-     * @param {DocumentModel}      model
-     * @param {PageView}           pageView
-     * @param {DistanceIndicators} indicators
-     */
     constructor(model, pageView, indicators) {
-        this.model     = model;
-        this.pageView  = pageView;
+        this.model      = model;
+        this.pageView   = pageView;
         this.indicators = indicators;
 
-        /** @type {Object|null} resize state */
         this._resize = null;
 
         this._bind();
     }
 
-    /**
-     * Wire jQuery event handlers.
-     * @private
-     */
     _bind() {
-        const $page = this.pageView.getPage();
+        const $container = this.pageView.getContainer();
 
-        // Start resize on mousedown on a handle
-        $page.on('mousedown', '.resize-handle', (e) => {
-            e.stopPropagation(); // don't trigger drag
+        $container.on('mousedown', '.resize-handle', (e) => {
+            e.stopPropagation();
             e.preventDefault();
 
             const $handle = $(e.target);
@@ -60,6 +44,7 @@ export class BlockResize {
             const id      = $block.data('block-id');
             const block   = this.model.getBlock(id);
             if (!block) return;
+            if (block.editable === false) return; // locked
 
             this._resize = {
                 id,
@@ -70,7 +55,6 @@ export class BlockResize {
             };
         });
 
-        // Mousemove — update geometry
         $(document).on('mousemove', (e) => {
             if (!this._resize) return;
 
@@ -83,7 +67,6 @@ export class BlockResize {
 
             let { x, y, w, h } = resizer(orig, dx, dy);
 
-            // Clamp to minimum size; if clamped, keep original edge
             if (w < MIN_BLOCK_WIDTH) {
                 if (dir.includes('w')) x = orig.x + orig.w - MIN_BLOCK_WIDTH;
                 w = MIN_BLOCK_WIDTH;
@@ -93,18 +76,22 @@ export class BlockResize {
                 h = MIN_BLOCK_HEIGHT;
             }
 
-            // Clamp to page bounds
+            // Get dynamic page dimensions
+            const block = this.model.getBlock(id);
+            const page = block ? this.model.getPage(block.pageId) : null;
+            const pageW = page ? page.width  : 794;
+            const pageH = page ? page.height : 1123;
+
             x = Math.max(0, x);
             y = Math.max(0, y);
-            w = Math.min(w, PAGE_WIDTH - x);
-            h = Math.min(h, PAGE_HEIGHT - y);
+            w = Math.min(w, pageW - x);
+            h = Math.min(h, pageH - y);
 
             this.model.updateBlock(id, { x, y, width: w, height: h });
             this.pageView.renderBlock(id);
             this.indicators.show(this.model.getBlock(id));
         });
 
-        // Mouseup — end resize
         $(document).on('mouseup', () => {
             this._resize = null;
         });
