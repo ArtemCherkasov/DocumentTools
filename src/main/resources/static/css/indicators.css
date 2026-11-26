@@ -1,0 +1,110 @@
+/* ==========================================================================
+   indicators.css — Distance indicators (px from top/left edges) and color popovers
+   ========================================================================== */
+
+/* Distance indicators — light gray dashed lines with px labels */
+.distance-indicator {
+    position: absolute;
+    color: var(--color-indicator);
+    font-size: 11px;
+    pointer-events: none;
+    z-index: 9990;
+    white-space: nowrap;
+}
+
+.distance-indicator .ind-line {
+    position: absolute;
+    background: transparent;
+}
+
+.distance-indicator .ind-label {
+    position: absolute;
+    background: var(--color-bg);
+    padding: 0 3px;
+    font-size: 11px;
+    color: var(--color-indicator);
+}
+
+/* Arrowheads using CSS borders */
+.distance-indicator .arrow-left,
+.distance-indicator .arrow-right,
+.distance-indicator .arrow-up,
+.distance-indicator .arrow-down {
+    position: absolute;
+    width: 0;
+    height: 0;
+}
+
+.distance-indicator .arrow-left {
+    border-top: 3px solid transparent;
+    border-bottom: 3px solid transparent;
+    border-right: 4px solid var(--color-indicator);
+}
+
+.distance-indicator .arrow-right {
+    border-top: 3px solid transparent;
+    border-bottom: 3px solid transparent;
+    border-left: 4px solid var(--color-indicator);
+}
+
+.distance-indicator .arrow-up {
+    border-left: 3px solid transparent;
+    border-right: 3px solid transparent;
+    border-bottom: 4px solid var(--color-indicator);
+}
+
+.distance-indicator .arrow-down {
+    border-left: 3px solid transparent;
+    border-right: 3px solid transparent;
+    border-top: 4px solid var(--color-indicator);
+}
+
+/* Horizontal indicator: spans from page left to block left */
+.distance-indicator.horizontal .ind-line {
+    border-top: 1px dashed var(--color-indicator);
+    height: 0;
+}
+
+/* Vertical indicator: spans from page top to block top */
+.distance-indicator.vertical .ind-line {
+    border-left: 1px dashed var(--color-indicator);
+    width: 0;
+}
+
+/* Color picker popover */
+.color-popover {
+    position: absolute;
+    background: var(--color-bg);
+    border: 1px solid var(--color-dropdown-border);
+    padding: 6px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    z-index: 1000;
+    max-width: 180px;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
+}
+
+.color-popover .color-swatch {
+    width: 18px;
+    height: 18px;
+    border: 1px solid #ddd;
+    cursor: pointer;
+    border-radius: 2px;
+    transition: transform 0.1s;
+}
+
+.color-popover .color-swatch:hover {
+    transform: scale(1.15);
+    border-color: var(--color-select);
+}
+
+.color-popover .color-swatch.transparent {
+    background: #fff;
+    background-image: linear-gradient(45deg, #ccc 25%, transparent 25%),
+                      linear-gradient(-45deg, #ccc 25%, transparent 25%),
+                      linear-gradient(45deg, transparent 75%, #ccc 75%),
+                      linear-gradient(-45deg, transparent 75%, #ccc 75%);
+    background-size: 8px 8px;
+    background-position: 0 0, 0 4px, 4px -4px, -4px 0;
+}

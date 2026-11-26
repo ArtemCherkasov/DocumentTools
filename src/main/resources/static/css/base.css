@@ -1,0 +1,50 @@
+/* ==========================================================================
+   base.css — Global reset, CSS custom properties, top-level layout
+   Defines the three-zone grid: toolbar (top) + left-panel + canvas (main)
+   ========================================================================== */
+
+:root {
+    /* Design color palette (flat, from reference design) */
+    --color-bg: #FFFFFF;
+    --color-page-border: #999999;
+    --color-select: #A8D8EA;
+    --color-ui-text: #333333;
+    --color-dropdown-border: #CCCCCC;
+    --color-indicator: #CCCCCC;
+    --color-desk: #f3f3f3;
+
+    /* A4 page dimensions at 96 DPI */
+    --page-width: 794px;
+    --page-height: 1123px;
+}
+
+* {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+}
+
+html, body {
+    height: 100%;
+}
+
+body {
+    font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    color: var(--color-ui-text);
+    background: var(--color-bg);
+    overflow: hidden;
+    user-select: none;
+    -webkit-user-select: none;
+}
+
+#app {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+}
+
+#main {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+}

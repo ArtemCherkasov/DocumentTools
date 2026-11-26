@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Document Tools — Редактор документа</title>
+
+    <!-- Stylesheets (modular) -->
+    <link rel="stylesheet" href="css/base.css">
+    <link rel="stylesheet" href="css/toolbar.css">
+    <link rel="stylesheet" href="css/left-panel.css">
+    <link rel="stylesheet" href="css/page.css">
+    <link rel="stylesheet" href="css/block.css">
+    <link rel="stylesheet" href="css/indicators.css">
+    <link rel="stylesheet" href="css/context-menu.css">
+</head>
+<body>
+    <div id="app">
+
+        <!-- ================================================================
+             TOP TOOLBAR — text formatting controls
+             ================================================================ -->
+        <div id="toolbar">
+
+            <!-- 1. Font family -->
+            <select id="fontFamilySelect" title="Шрифт"></select>
+
+            <!-- 2. Font size -->
+            <select id="fontSizeSelect" title="Размер шрифта"></select>
+
+            <!-- 3. Increase font size -->
+            <button class="tb-btn" id="fontSizeIncreaseBtn" title="Увеличить размер шрифта">
+                <span class="font-size-icon">
+                    <span class="small-a">A</span><span class="big-a">A</span>
+                    <span class="arrow-up">▲</span>
+                </span>
+            </button>
+
+            <!-- 4. Decrease font size -->
+            <button class="tb-btn" id="fontSizeDecreaseBtn" title="Уменьшить размер шрифта">
+                <span class="font-size-icon">
+                    <span class="big-a">A</span><span class="small-a">A</span>
+                    <span class="arrow-down">▼</span>
+                </span>
+            </button>
+
+            <div class="tb-separator"></div>
+
+            <!-- 5. Bold -->
+            <button class="tb-btn" id="boldBtn" title="Жирный">
+                <span class="glyph-bold">Ж</span>
+            </button>
+
+            <!-- 6. Italic -->
+            <button class="tb-btn" id="italicBtn" title="Курсив">
+                <span class="glyph-italic">К</span>
+            </button>
+
+            <!-- 7. Underline -->
+            <button class="tb-btn" id="underlineBtn" title="Подчёркнутый">
+                <span class="glyph-underline">Ч</span>
+            </button>
+
+            <!-- 8. Strikethrough -->
+            <button class="tb-btn" id="strikethroughBtn" title="Зачёркнутый">
+                <span class="glyph-strike">ab</span>
+            </button>
+
+            <div class="tb-separator"></div>
+
+            <!-- 9. Align left -->
+            <button class="tb-btn align-btn" id="alignLeftBtn" data-align="left" title="По левому краю">
+                <span class="align-icon">
+                    <span style="width:14px"></span>
+                    <span style="width:10px"></span>
+                    <span style="width:12px"></span>
+                    <span style="width:8px"></span>
+                </span>
+            </button>
+
+            <!-- 10. Align center -->
+            <button class="tb-btn align-btn" id="alignCenterBtn" data-align="center" title="По центру">
+                <span class="align-icon">
+                    <span style="width:10px"></span>
+                    <span style="width:14px"></span>
+                    <span style="width:12px"></span>
+                    <span style="width:8px"></span>
+                </span>
+            </button>
+
+            <!-- 11. Align right -->
+            <button class="tb-btn align-btn" id="alignRightBtn" data-align="right" title="По правому краю">
+                <span class="align-icon">
+                    <span style="width:14px"></span>
+                    <span style="width:8px"></span>
+                    <span style="width:12px"></span>
+                    <span style="width:10px"></span>
+                </span>
+            </button>
+
+            <div class="tb-separator"></div>
+
+            <!-- 12. Line spacing -->
+            <select id="lineSpacingSelect" title="Межстрочный интервал"></select>
+
+            <div class="tb-separator"></div>
+
+            <!-- 13. Block background color -->
+            <div class="color-btn-wrap">
+                <button class="tb-btn" id="bgColorBtn" title="Цвет заливки блока">
+                    <span style="font-size:14px;">▮</span>
+                </button>
+                <div class="color-strip" style="background-color:#fff;"></div>
+            </div>
+
+            <!-- 14. Font color -->
+            <div class="color-btn-wrap">
+                <button class="tb-btn" id="textColorBtn" title="Цвет шрифта">
+                    <span style="font-size:14px;">A</span>
+                </button>
+                <div class="color-strip" style="background-color:#333333;"></div>
+            </div>
+
+            <!-- Color popovers (hidden by default, positioned dynamically) -->
+            <div class="color-popover" id="bgColorPopover" style="display:none;"></div>
+            <div class="color-popover" id="textColorPopover" style="display:none;"></div>
+        </div>
+
+        <!-- ================================================================
+             MAIN AREA — left panel + canvas
+             ================================================================ -->
+        <div id="main">
+
+            <!-- LEFT PANEL — insert tools -->
+            <div id="left-panel">
+                <!-- 1. Insert text block (functional) -->
+                <button class="tool-btn" id="insertTextBlockBtn">
+                    <span class="tool-icon">📝</span>
+                    <span class="tool-label">Текстовое поле <span class="chevron">▾</span></span>
+                </button>
+
+                <!-- 2. Insert table (placeholder) -->
+                <button class="tool-btn placeholder" id="insertTableBtn">
+                    <span class="tool-icon">⊞</span>
+                    <span class="tool-label">Таблица <span class="chevron">▾</span></span>
+                </button>
+
+                <!-- 3. Insert image (functional) -->
+                <button class="tool-btn" id="insertImageBtn">
+                    <span class="tool-icon">🖼</span>
+                    <span class="tool-label">Рисунки <span class="chevron">▾</span></span>
+                </button>
+
+                <!-- 4. Insert page (placeholder) -->
+                <button class="tool-btn placeholder" id="insertPageBtn">
+                    <span class="tool-icon">📄</span>
+                    <span class="tool-label">Страницы <span class="chevron">▾</span></span>
+                </button>
+
+                <!-- 5. Export to PDF -->
+                <button class="tool-btn" id="exportPdfBtn">
+                    <span class="tool-icon">📥</span>
+                    <span class="tool-label">PDF</span>
+                </button>
+            </div>
+
+            <!-- CANVAS CONTAINER — holds the A4 page -->
+            <div id="canvas-container">
+                <div id="page"></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- jQuery (required by the application) -->
+    <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
+
+    <!-- Application entry point (ES module) -->
+    <script type="module" src="js/app.js"></script>
+</body>
+</html>

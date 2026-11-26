@@ -1,0 +1,30 @@
+/* ==========================================================================
+   context-menu.css — Reusable right-click context menu
+   Flat design matching the existing aesthetic
+   ========================================================================== */
+
+.context-menu {
+    position: fixed;
+    background: var(--color-bg);
+    border: 1px solid var(--color-dropdown-border);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
+    border-radius: 3px;
+    padding: 4px 0;
+    min-width: 120px;
+    z-index: 100000;
+    font-size: 13px;
+    color: var(--color-ui-text);
+    user-select: none;
+    -webkit-user-select: none;
+}
+
+.context-menu-item {
+    padding: 6px 16px;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 0.1s;
+}
+
+.context-menu-item:hover {
+    background: #f0f0f0;
+}

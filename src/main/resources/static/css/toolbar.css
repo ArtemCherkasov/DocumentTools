@@ -1,0 +1,133 @@
+/* ==========================================================================
+   toolbar.css — Top formatting toolbar
+   Flat design: transparent buttons, light-blue active state, thin separators
+   ========================================================================== */
+
+#toolbar {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 6px 10px;
+    border-bottom: 1px solid var(--color-dropdown-border);
+    background: var(--color-bg);
+    flex-shrink: 0;
+    min-height: 38px;
+}
+
+#toolbar select {
+    border: 1px solid var(--color-dropdown-border);
+    padding: 2px 4px;
+    font-size: 13px;
+    color: var(--color-ui-text);
+    background: var(--color-bg);
+    outline: none;
+    cursor: pointer;
+}
+
+#toolbar select:hover {
+    border-color: var(--color-select);
+}
+
+#toolbar select#fontFamilySelect {
+    min-width: 130px;
+}
+
+#toolbar select#fontSizeSelect {
+    min-width: 50px;
+}
+
+/* Toggle / action buttons */
+.tb-btn {
+    border: 1px solid transparent;
+    background: transparent;
+    cursor: pointer;
+    padding: 4px 8px;
+    font-size: 14px;
+    color: var(--color-ui-text);
+    min-width: 28px;
+    min-height: 28px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 2px;
+    transition: background 0.1s, border-color 0.1s;
+}
+
+.tb-btn:hover {
+    background: #f0f0f0;
+}
+
+.tb-btn.active {
+    background: #eef5fb;
+    border-color: var(--color-select);
+}
+
+/* Specific glyph styling */
+.tb-btn .glyph-bold    { font-weight: 700; font-size: 15px; }
+.tb-btn .glyph-italic  { font-style: italic; font-size: 15px; }
+.tb-btn .glyph-underline { text-decoration: underline; font-size: 15px; }
+.tb-btn .glyph-strike  { text-decoration: line-through; font-size: 13px; }
+
+/* Align icons drawn with CSS lines */
+.align-icon {
+    display: inline-flex;
+    flex-direction: column;
+    gap: 2px;
+    align-items: center;
+}
+.align-icon span {
+    display: block;
+    height: 2px;
+    background: var(--color-ui-text);
+    border-radius: 1px;
+}
+
+/* Font size increase/decrease icons */
+.font-size-icon {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 1px;
+}
+.font-size-icon .big-a { font-size: 15px; font-weight: 700; }
+.font-size-icon .small-a { font-size: 10px; font-weight: 700; }
+.font-size-icon .arrow-up,
+.font-size-icon .arrow-down {
+    font-size: 9px;
+    margin-left: 1px;
+}
+
+/* Color buttons with indicator strip */
+.color-btn-wrap {
+    position: relative;
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+}
+
+.color-btn-wrap .tb-btn {
+    padding: 3px 6px;
+}
+
+.color-strip {
+    height: 3px;
+    width: 100%;
+    margin-top: 1px;
+    border-radius: 1px;
+}
+
+/* Separator between control groups */
+.tb-separator {
+    width: 1px;
+    height: 22px;
+    background: var(--color-dropdown-border);
+    margin: 0 4px;
+    flex-shrink: 0;
+}
+
+/* Toolbar disabled state */
+#toolbar.disabled .tb-btn,
+#toolbar.disabled select {
+    opacity: 0.45;
+    cursor: default;
+    pointer-events: none;
+}

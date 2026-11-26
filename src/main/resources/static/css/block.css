@@ -1,0 +1,66 @@
+/* ==========================================================================
+   block.css — Text blocks: base, selected, editing, resize handles
+   ========================================================================== */
+
+.block {
+    position: absolute;
+    border: 1px solid transparent;
+    cursor: move;
+    overflow: hidden;
+    padding: 4px 6px;
+    word-wrap: break-word;
+    overflow-wrap: break-word;
+    white-space: pre-wrap;
+}
+
+.block.selected {
+    border-color: var(--color-select);
+}
+
+.block.editing {
+    cursor: text;
+    user-select: text;
+    -webkit-user-select: text;
+}
+
+.block.editing:focus {
+    outline: none;
+}
+
+/* Resize handles — 8 directions */
+.resize-handle {
+    position: absolute;
+    width: 8px;
+    height: 8px;
+    background: #fff;
+    border: 1px solid var(--color-select);
+    z-index: 10;
+}
+
+/* Corner handles */
+.handle-nw { top: -4px;    left: -4px;    cursor: nwse-resize; }
+.handle-ne { top: -4px;    right: -4px;   cursor: nesw-resize; }
+.handle-sw { bottom: -4px; left: -4px;    cursor: nesw-resize; }
+.handle-se { bottom: -4px; right: -4px;   cursor: nwse-resize; }
+
+/* Edge handles */
+.handle-n  { top: -4px;    left: 50%; transform: translateX(-50%); cursor: ns-resize; }
+.handle-s  { bottom: -4px; left: 50%; transform: translateX(-50%); cursor: ns-resize; }
+.handle-w  { top: 50%; left: -4px;  transform: translateY(-50%); cursor: ew-resize; }
+.handle-e  { top: 50%; right: -4px; transform: translateY(-50%); cursor: ew-resize; }
+
+/* Hide handles while editing */
+.block.editing .resize-handle {
+    display: none;
+}
+
+/* Image blocks */
+.block.image-block {
+    padding: 0;
+}
+
+.block.image-block img {
+    width: 100%;
+    height: 100%;
+    display: block;
+}

@@ -1,0 +1,55 @@
+/* ==========================================================================
+   left-panel.css — Vertical sidebar with insert tool buttons
+   Each button: icon above label, flat transparent style
+   ========================================================================== */
+
+#left-panel {
+    width: 90px;
+    background: var(--color-bg);
+    border-right: 1px solid var(--color-dropdown-border);
+    display: flex;
+    flex-direction: column;
+    padding: 8px 0;
+    gap: 4px;
+    flex-shrink: 0;
+}
+
+.tool-btn {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    padding: 10px 4px;
+    cursor: pointer;
+    border: none;
+    background: transparent;
+    color: var(--color-ui-text);
+    transition: background 0.1s;
+}
+
+.tool-btn:hover:not(.placeholder) {
+    background: #f0f0f0;
+}
+
+.tool-btn .tool-icon {
+    font-size: 24px;
+    line-height: 1;
+}
+
+.tool-btn .tool-label {
+    font-size: 11px;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    text-align: center;
+}
+
+.tool-btn .tool-label .chevron {
+    font-size: 9px;
+}
+
+/* Non-functional placeholder buttons */
+.tool-btn.placeholder {
+    opacity: 0.5;
+    cursor: default;
+}
