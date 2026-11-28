@@ -3,192 +3,115 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Document Tools — Редактор документа</title>
-
-    <!-- Stylesheets (modular) -->
-    <link rel="stylesheet" href="css/base.css">
-    <link rel="stylesheet" href="css/toolbar.css">
-    <link rel="stylesheet" href="css/left-panel.css">
-    <link rel="stylesheet" href="css/page.css">
-    <link rel="stylesheet" href="css/block.css">
-    <link rel="stylesheet" href="css/indicators.css">
-    <link rel="stylesheet" href="css/context-menu.css">
-    <link rel="stylesheet" href="css/modal.css">
-    <link rel="stylesheet" href="css/table.css">
+    <title>Document Tools</title>
+    <link rel="stylesheet" href="css/landing.css">
+    <script src="js/landing.js" defer></script>
 </head>
 <body>
-    <div id="app">
 
-        <!-- ================================================================
-             TOP TOOLBAR — text formatting controls
-             ================================================================ -->
-        <div id="toolbar">
+    <header class="landing-header">
+        <h1><span class="word-document">Document</span> <span class="word-tools">Tools</span></h1>
+        <hr class="landing-rule">
+    </header>
 
-            <!-- 1. Font family -->
-            <select id="fontFamilySelect" title="Шрифт"></select>
+    <main class="landing-buttons">
 
-            <!-- 2. Font size -->
-            <select id="fontSizeSelect" title="Размер шрифта"></select>
+        <!-- PDF -->
+        <button class="icon-btn" data-target="pdf.html" title="PDF" aria-label="PDF">
+            <svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+                <path d="M22 10 L64 10 L82 28 L82 90 L22 90 Z" fill="#fff" stroke="#E32636" stroke-width="3" stroke-linejoin="round"/>
+                <path d="M64 10 L64 28 L82 28" fill="none" stroke="#E32636" stroke-width="3" stroke-linejoin="round"/>
+                <line x1="32" y1="42" x2="72" y2="42" stroke="#E32636" stroke-width="3" stroke-linecap="round"/>
+                <line x1="32" y1="52" x2="72" y2="52" stroke="#E32636" stroke-width="3" stroke-linecap="round"/>
+                <rect x="22" y="62" width="60" height="18" fill="#E32636"/>
+                <text x="52" y="75" font-family="Arial, Helvetica, sans-serif" font-size="13" font-weight="bold" fill="#fff" text-anchor="middle" dominant-baseline="middle">PDF</text>
+            </svg>
+        </button>
 
-            <!-- 3. Increase font size -->
-            <button class="tb-btn" id="fontSizeIncreaseBtn" title="Увеличить размер шрифта">
-                <span class="font-size-icon">
-                    <span class="small-a">A</span><span class="big-a">A</span>
-                    <span class="arrow-up">▲</span>
-                </span>
-            </button>
+        <!-- Tools -->
+        <button class="icon-btn" data-action="open-tools-modal" title="Tools" aria-label="Tools">
+            <svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+                <circle cx="50" cy="50" r="42" fill="#E32636"/>
+                <g transform="rotate(45 50 50)" fill="#ffffff">
+                    <rect x="45" y="30" width="10" height="42" rx="5"/>
+                    <circle cx="50" cy="24" r="10" fill="none" stroke="#ffffff" stroke-width="6"/>
+                </g>
+                <g transform="rotate(-45 50 50)" fill="#ffffff">
+                    <rect x="45" y="36" width="10" height="36" rx="4"/>
+                    <rect x="36" y="24" width="28" height="13" rx="3"/>
+                </g>
+            </svg>
+        </button>
 
-            <!-- 4. Decrease font size -->
-            <button class="tb-btn" id="fontSizeDecreaseBtn" title="Уменьшить размер шрифта">
-                <span class="font-size-icon">
-                    <span class="big-a">A</span><span class="small-a">A</span>
-                    <span class="arrow-down">▼</span>
-                </span>
-            </button>
+        <!-- API -->
+        <button class="icon-btn" data-target="api.html" title="API" aria-label="API">
+            <svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+                <g fill="none" stroke="#000" stroke-width="3" stroke-linejoin="round">
+                    <rect x="45" y="6" width="10" height="14" rx="2"/>
+                    <rect x="45" y="6" width="10" height="14" rx="2" transform="rotate(45 50 50)"/>
+                    <rect x="45" y="6" width="10" height="14" rx="2" transform="rotate(90 50 50)"/>
+                    <rect x="45" y="6" width="10" height="14" rx="2" transform="rotate(135 50 50)"/>
+                    <rect x="45" y="6" width="10" height="14" rx="2" transform="rotate(180 50 50)"/>
+                    <rect x="45" y="6" width="10" height="14" rx="2" transform="rotate(225 50 50)"/>
+                    <rect x="45" y="6" width="10" height="14" rx="2" transform="rotate(270 50 50)"/>
+                    <rect x="45" y="6" width="10" height="14" rx="2" transform="rotate(315 50 50)"/>
+                    <circle cx="50" cy="50" r="30"/>
+                    <circle cx="50" cy="50" r="20"/>
+                </g>
+                <text x="50" y="51" font-family="Arial, Helvetica, sans-serif" font-size="15" font-weight="bold" fill="#000" text-anchor="middle" dominant-baseline="central">API</text>
+            </svg>
+        </button>
 
-            <div class="tb-separator"></div>
+    </main>
 
-            <!-- 5. Bold -->
-            <button class="tb-btn" id="boldBtn" title="Жирный">
-                <span class="glyph-bold">Ж</span>
-            </button>
+    <!-- Tools modal -->
+    <div class="modal-overlay" id="toolsModal" hidden>
+        <div class="modal-dialog" role="dialog" aria-modal="true" aria-label="Tools">
+            <button class="modal-close" aria-label="Закрыть">&times;</button>
+            <div class="modal-title">Tools</div>
+            <div class="modal-buttons">
 
-            <!-- 6. Italic -->
-            <button class="tb-btn" id="italicBtn" title="Курсив">
-                <span class="glyph-italic">К</span>
-            </button>
-
-            <!-- 7. Underline -->
-            <button class="tb-btn" id="underlineBtn" title="Подчёркнутый">
-                <span class="glyph-underline">Ч</span>
-            </button>
-
-            <!-- 8. Strikethrough -->
-            <button class="tb-btn" id="strikethroughBtn" title="Зачёркнутый">
-                <span class="glyph-strike">ab</span>
-            </button>
-
-            <div class="tb-separator"></div>
-
-            <!-- 9. Align left -->
-            <button class="tb-btn align-btn" id="alignLeftBtn" data-align="left" title="По левому краю">
-                <span class="align-icon">
-                    <span style="width:14px"></span>
-                    <span style="width:10px"></span>
-                    <span style="width:12px"></span>
-                    <span style="width:8px"></span>
-                </span>
-            </button>
-
-            <!-- 10. Align center -->
-            <button class="tb-btn align-btn" id="alignCenterBtn" data-align="center" title="По центру">
-                <span class="align-icon">
-                    <span style="width:10px"></span>
-                    <span style="width:14px"></span>
-                    <span style="width:12px"></span>
-                    <span style="width:8px"></span>
-                </span>
-            </button>
-
-            <!-- 11. Align right -->
-            <button class="tb-btn align-btn" id="alignRightBtn" data-align="right" title="По правому краю">
-                <span class="align-icon">
-                    <span style="width:14px"></span>
-                    <span style="width:8px"></span>
-                    <span style="width:12px"></span>
-                    <span style="width:10px"></span>
-                </span>
-            </button>
-
-            <div class="tb-separator"></div>
-
-            <!-- 12. Line spacing -->
-            <select id="lineSpacingSelect" title="Межстрочный интервал"></select>
-
-            <div class="tb-separator"></div>
-
-            <!-- 13. Block background color -->
-            <div class="color-btn-wrap">
-                <button class="tb-btn" id="bgColorBtn" title="Цвет заливки блока">
-                    <span style="font-size:14px;">▮</span>
-                </button>
-                <div class="color-strip" style="background-color:#fff;"></div>
-            </div>
-
-            <!-- 14. Font color -->
-            <div class="color-btn-wrap">
-                <button class="tb-btn" id="textColorBtn" title="Цвет шрифта">
-                    <span style="font-size:14px;">A</span>
-                </button>
-                <div class="color-strip" style="background-color:#333333;"></div>
-            </div>
-
-            <!-- Color popovers (hidden by default, positioned dynamically) -->
-            <div class="color-popover" id="bgColorPopover" style="display:none;"></div>
-            <div class="color-popover" id="textColorPopover" style="display:none;"></div>
-        </div>
-
-        <!-- ================================================================
-             MAIN AREA — left panel + canvas
-             ================================================================ -->
-        <div id="main">
-
-            <!-- LEFT PANEL — insert tools -->
-            <div id="left-panel">
-                <!-- 0. New document -->
-                <button class="tool-btn" id="newDocumentBtn">
-                    <span class="tool-icon">📄</span>
-                    <span class="tool-label">Новый документ</span>
+                <!-- Merge documents -->
+                <button class="modal-icon-btn" data-target="mergedocuments.html" title="Merge documents">
+                    <span class="icon-wrap">
+                        <svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+                            <g fill="none" stroke="#E32636" stroke-width="3" stroke-linejoin="round">
+                                <path d="M32 16 L60 16 L72 28 L72 68 L32 68 Z"/>
+                                <path d="M60 16 L60 28 L72 28"/>
+                                <path d="M22 30 L50 30 L62 42 L62 82 L22 82 Z"/>
+                                <path d="M50 30 L50 42 L62 42"/>
+                                <g stroke-width="2">
+                                    <line x1="30" y1="52" x2="54" y2="52"/>
+                                    <line x1="30" y1="60" x2="54" y2="60"/>
+                                    <line x1="30" y1="68" x2="46" y2="68"/>
+                                </g>
+                            </g>
+                            <circle cx="22" cy="82" r="11" fill="#fff" stroke="#E32636" stroke-width="3"/>
+                            <line x1="16" y1="82" x2="28" y2="82" stroke="#E32636" stroke-width="3" stroke-linecap="round"/>
+                            <line x1="22" y1="76" x2="22" y2="88" stroke="#E32636" stroke-width="3" stroke-linecap="round"/>
+                        </svg>
+                    </span>
+                    <span class="label">Merge documents</span>
                 </button>
 
-                <!-- 1. Insert text block (functional) -->
-                <button class="tool-btn" id="insertTextBlockBtn">
-                    <span class="tool-icon">📝</span>
-                    <span class="tool-label">Текстовое поле <span class="chevron">▾</span></span>
+                <!-- Base64 converter -->
+                <button class="modal-icon-btn" data-target="base64converter.html" title="Base64 converter">
+                    <span class="icon-wrap">
+                        <svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+                            <rect x="10" y="10" width="80" height="80" rx="16" fill="#2196F3"/>
+                            <g fill="none" stroke="#fff" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round">
+                                <path d="M26 34 L66 34 M60 29 L67 34 L60 39"/>
+                                <path d="M74 66 L34 66 M40 61 L33 66 L40 71"/>
+                            </g>
+                            <text x="50" y="52" font-family="Arial, Helvetica, sans-serif" font-size="13" font-weight="bold" fill="#fff" text-anchor="middle" dominant-baseline="central">Base64</text>
+                        </svg>
+                    </span>
+                    <span class="label">Base64 converter</span>
                 </button>
 
-                <!-- 2. Insert table (functional) -->
-                <button class="tool-btn" id="insertTableBtn">
-                    <span class="tool-icon">⊞</span>
-                    <span class="tool-label">Таблица <span class="chevron">▾</span></span>
-                </button>
-
-                <!-- 3. Insert image (functional) -->
-                <button class="tool-btn" id="insertImageBtn">
-                    <span class="tool-icon">🖼</span>
-                    <span class="tool-label">Рисунки <span class="chevron">▾</span></span>
-                </button>
-
-                <!-- 4. Insert page (functional) -->
-                <button class="tool-btn" id="insertPageBtn">
-                    <span class="tool-icon">📑</span>
-                    <span class="tool-label">Страницы</span>
-                </button>
-
-                <!-- 5. Copy JSON to clipboard -->
-                <button class="tool-btn" id="copyJsonBtn">
-                    <span class="tool-icon">{ }</span>
-                    <span class="tool-label">JSON</span>
-                </button>
-
-                <!-- 6. Export to PDF -->
-                <button class="tool-btn" id="exportPdfBtn">
-                    <span class="tool-icon">📥</span>
-                    <span class="tool-label">PDF</span>
-                </button>
-            </div>
-
-            <!-- CANVAS CONTAINER — holds one or more A4 pages -->
-            <div id="canvas-container">
-                <div id="pages-container"></div>
             </div>
         </div>
     </div>
 
-    <!-- jQuery (required by the application) -->
-    <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
-
-    <!-- Application entry point (ES module) -->
-    <script type="module" src="js/app.js"></script>
 </body>
 </html>

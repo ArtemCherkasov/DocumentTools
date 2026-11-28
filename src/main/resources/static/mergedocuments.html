@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Merge Documents</title>
+    <link rel="stylesheet" href="css/merge-documents.css">
+    <script src="js/merge-documents.js?v=3" defer></script>
+</head>
+<body>
+
+    <div class="merge-page">
+
+        <div class="merge-top">
+
+            <div class="merge-left">
+                <button class="pick-btn" id="pickFolderBtn" title="Выбрать папку с файлами" aria-label="Выбрать папку">
+                    <svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+                        <g fill="none" stroke="#E32636" stroke-width="3" stroke-linejoin="round">
+                            <path d="M32 16 L60 16 L72 28 L72 68 L32 68 Z"/>
+                            <path d="M60 16 L60 28 L72 28"/>
+                            <path d="M22 30 L50 30 L62 42 L62 82 L22 82 Z"/>
+                            <path d="M50 30 L50 42 L62 42"/>
+                            <g stroke-width="2">
+                                <line x1="30" y1="52" x2="54" y2="52"/>
+                                <line x1="30" y1="60" x2="54" y2="60"/>
+                                <line x1="30" y1="68" x2="46" y2="68"/>
+                            </g>
+                        </g>
+                        <circle cx="22" cy="82" r="11" fill="#fff" stroke="#E32636" stroke-width="3"/>
+                        <line x1="16" y1="82" x2="28" y2="82" stroke="#E32636" stroke-width="3" stroke-linecap="round"/>
+                        <line x1="22" y1="76" x2="22" y2="88" stroke="#E32636" stroke-width="3" stroke-linecap="round"/>
+                    </svg>
+                </button>
+                <button class="save-btn" id="saveBtn" disabled>Сохранить</button>
+            </div>
+
+            <div class="merge-options">
+                <div class="option-row">
+                    <input type="checkbox" id="cbSeparator">
+                    <label for="cbSeparator">Добавить разделитель "------------------------------------------------------------------------------------"</label>
+                </div>
+                <div class="option-row">
+                    <input type="checkbox" id="cbFileName">
+                    <label for="cbFileName">Добавить имя файла в начало каждого файла</label>
+                </div>
+                <div class="option-row">
+                    <input type="checkbox" id="cbRelPath">
+                    <label for="cbRelPath">Добавить относительный путь и имя файла в начало каждого файла</label>
+                </div>
+            </div>
+
+        </div>
+
+        <input type="file" id="folderInput" webkitdirectory multiple>
+
+        <div class="output-wrap">
+            <textarea id="output" readonly placeholder="Здесь появится объединённый текст после выбора папки…"></textarea>
+        </div>
+
+    </div>
+
+    <!-- File/folder tree selection modal -->
+    <div class="tree-modal-overlay" id="treeModal" hidden>
+        <div class="tree-modal-dialog">
+            <div class="tree-modal-header">
+                <span class="tree-modal-title">Выберите файлы и папки</span>
+                <button class="tree-modal-close" id="treeCloseBtn" aria-label="Закрыть">&times;</button>
+            </div>
+            <div class="tree-modal-body" id="treeContainer"></div>
+            <div class="tree-modal-footer">
+                <span class="tree-modal-count" id="treeCount">Выбрано: 0</span>
+                <button class="tree-btn tree-btn-cancel" id="treeCancelBtn">Отмена</button>
+                <button class="tree-btn tree-btn-load" id="treeLoadBtn">Выбрать</button>
+            </div>
+        </div>
+    </div>
+
+</body>
+</html>

@@ -1,0 +1,131 @@
+/* Landing page — Document Tools */
+* { margin: 0; padding: 0; box-sizing: border-box; }
+
+body {
+    background: #ffffff;
+    font-family: Georgia, 'Times New Roman', Times, serif;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    min-height: 100vh;
+}
+
+/* Header */
+.landing-header {
+    margin-top: 40px;
+    text-align: center;
+    width: 100%;
+}
+.landing-header h1 {
+    font-size: 52px;
+    font-weight: bold;
+    letter-spacing: 0.5px;
+}
+.landing-header h1 .word-document { color: #000000; }
+.landing-header h1 .word-tools     { color: #E32636; }
+.landing-rule {
+    border: none;
+    border-top: 1px solid #D3D3D3;
+    width: 100%;
+    margin-top: 12px;
+}
+
+/* Icon buttons row */
+.landing-buttons {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    gap: 90px;
+    margin-top: 130px;
+    flex-wrap: wrap;
+}
+.icon-btn {
+    width: 140px;
+    height: 140px;
+    background: transparent;
+    border: none;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    transition: transform 0.15s ease, opacity 0.15s ease;
+}
+.icon-btn:hover {
+    transform: scale(1.08);
+    opacity: 0.92;
+}
+.icon-btn:focus { outline: none; }
+.icon-btn svg { width: 100%; height: 100%; }
+
+/* Tools modal */
+.modal-overlay {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.5);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 1000;
+}
+.modal-overlay[hidden] { display: none; }
+
+.modal-dialog {
+    background: #ffffff;
+    border-radius: 10px;
+    padding: 28px 36px 32px;
+    position: relative;
+    min-width: 320px;
+    box-shadow: 0 8px 30px rgba(0, 0, 0, 0.25);
+}
+.modal-close {
+    position: absolute;
+    top: 10px;
+    right: 14px;
+    background: none;
+    border: none;
+    font-size: 24px;
+    line-height: 1;
+    cursor: pointer;
+    color: #888;
+    padding: 4px 8px;
+}
+.modal-close:hover { color: #333; }
+.modal-title {
+    font-size: 22px;
+    font-weight: bold;
+    text-align: center;
+    margin-bottom: 24px;
+    color: #000;
+}
+.modal-buttons {
+    display: flex;
+    gap: 48px;
+    justify-content: center;
+}
+.modal-icon-btn {
+    background: transparent;
+    border: none;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    padding: 0;
+    transition: transform 0.15s ease;
+}
+.modal-icon-btn:hover { transform: scale(1.06); }
+.modal-icon-btn:focus { outline: none; }
+.modal-icon-btn .icon-wrap {
+    width: 96px;
+    height: 96px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+.modal-icon-btn .icon-wrap svg { width: 100%; height: 100%; }
+.modal-icon-btn .label {
+    font-size: 15px;
+    color: #333;
+    font-family: Georgia, 'Times New Roman', serif;
+}
