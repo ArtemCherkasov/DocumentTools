@@ -4,13 +4,48 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Base64 Converter</title>
-    <link rel="stylesheet" href="css/placeholder.css">
+    <link rel="stylesheet" href="css/base.css">
+    <link rel="stylesheet" href="css/left-panel.css">
+    <link rel="stylesheet" href="css/page.css">
+    <link rel="stylesheet" href="css/base64-converter.css">
+    <script src="js/base64-converter.js?v=1" defer></script>
 </head>
 <body>
-    <div class="placeholder-header">
-        <h1>Base64 <span class="accent">Converter</span></h1>
+
+    <div id="app">
+
+        <div id="main">
+
+            <!-- LEFT PANEL — single save-PDF button (like pdf.html) -->
+            <div id="left-panel">
+                <button class="tool-btn" id="savePdfBtn" disabled title="Сохранить PDF">
+                    <span class="tool-icon">📥</span>
+                    <span class="tool-label">PDF</span>
+                </button>
+            </div>
+
+            <!-- CANVAS — desk background, centered fields -->
+            <div id="canvas-container">
+                <div id="pages-container">
+
+                    <!-- Field 1: paste text containing base64 -->
+                    <div class="b64-field">
+                        <textarea id="b64Input" placeholder="Вставьте текст, содержащий base64 в кавычках…"></textarea>
+                        <button class="b64-decode-btn" id="decodeBtn">Decode</button>
+                    </div>
+
+                    <!-- Field 2: decoded PDF display -->
+                    <div class="b64-pdf-wrap">
+                        <embed id="pdfEmbed" type="application/pdf" hidden>
+                        <div class="b64-empty" id="b64Empty">PDF появится после нажатия «Decode»</div>
+                    </div>
+
+                </div>
+            </div>
+
+        </div>
+
     </div>
-    <div class="placeholder-note">в разработке</div>
-    <a class="placeholder-back" href="index.html">← На главную</a>
+
 </body>
 </html>

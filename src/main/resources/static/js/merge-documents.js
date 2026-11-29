@@ -33,7 +33,10 @@
         cbFileName.addEventListener('change', render);
         cbRelPath.addEventListener('change', render);
 
-        output.addEventListener('input', autoResize);
+        output.addEventListener('input', function () {
+            autoResize();
+            updateSaveState();
+        });
         saveBtn.addEventListener('click', onSave);
 
         treeCloseBtn.addEventListener('click', closeTreeModal);
@@ -70,7 +73,12 @@
     function render() {
         output.value = generateMergedText();
         autoResize();
-        saveBtn.disabled = entries.length === 0;
+        updateSaveState();
+    }
+
+    /* Save is enabled whenever there is text (merged content or manual edits) */
+    function updateSaveState() {
+        saveBtn.disabled = !output.value.trim();
     }
 
     function autoResize() {
