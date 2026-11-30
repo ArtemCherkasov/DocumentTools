@@ -1,0 +1,22 @@
+/* Compact landing header for app/placeholder pages */
+.landing-header {
+    margin-top: 0;
+    padding: 6px 0 4px;
+    text-align: center;
+    width: 100%;
+    flex-shrink: 0;
+    cursor: pointer;
+}
+.landing-header h1 {
+    font-size: 26px;
+    font-weight: bold;
+    letter-spacing: 0.5px;
+}
+.landing-header h1 .word-document { color: #000000; }
+.landing-header h1 .word-tools     { color: #E32636; }
+.landing-rule {
+    border: none;
+    border-top: 1px solid #D3D3D3;
+    width: 100%;
+    margin-top: 6px;
+}

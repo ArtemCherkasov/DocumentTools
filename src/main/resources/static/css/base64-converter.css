@@ -12,6 +12,11 @@ body {
     cursor: default;
 }
 
+/* Pages container spans full canvas width (like merge-documents.css) */
+#pages-container {
+    width: 100%;
+}
+
 /* Field 1 wrapper */
 .b64-field {
     width: var(--page-width);
@@ -54,9 +59,9 @@ body {
 }
 .b64-decode-btn:hover { background: #c41f2e; }
 
-/* Field 2 — PDF display surface, page-sized like pdf.html */
+/* Field 2 — PDF display surface, spans full canvas width */
 .b64-pdf-wrap {
-    width: var(--page-width);
+    width: 100%;
     height: var(--page-height);
     background: #fff;
     border: 1px solid var(--color-page-border);

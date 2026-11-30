@@ -153,14 +153,23 @@ export class ContextMenu {
         }
 
         if (item.isActive !== false) {
-            const toggleHandler = (e) => {
+            // Click directly on the checkbox: the browser's native toggle
+            // has already flipped the checked state, so just read the new
+            // value and invoke the action. stopPropagation keeps the menu open.
+            $checkbox.on('click', (e) => {
+                e.stopPropagation();
+                if (typeof item.action === 'function') item.action($checkbox.prop('checked'));
+            });
+
+            // Click on the label (a <span>, not a <label>): no native toggle
+            // occurs, so toggle manually and invoke the action.
+            $label.on('click', (e) => {
                 e.stopPropagation();
                 e.preventDefault();
-                const checked = $checkbox.prop('checked');
-                $checkbox.prop('checked', !checked);
-                if (typeof item.action === 'function') item.action(!checked);
-            };
-            $item.on('click', toggleHandler);
+                const checked = !$checkbox.prop('checked');
+                $checkbox.prop('checked', checked);
+                if (typeof item.action === 'function') item.action(checked);
+            });
         }
 
         return $item;
