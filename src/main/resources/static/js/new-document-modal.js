@@ -124,6 +124,7 @@ export class NewDocumentModal {
         this.model._nextZIndex = 1;
         this.model.name = '';
         this.model.version = '2.0';
+        this.model.clearHistory();
         this.model._emit('change', { type: 'load' });
         this.pageView.renderPages();
     }

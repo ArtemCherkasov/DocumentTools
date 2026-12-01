@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link rel="icon" type="image/svg+xml" href="favicon.svg">
+    <title>JSON Formatter</title>
+    <link rel="stylesheet" href="css/base.css">
+    <link rel="stylesheet" href="css/toolbar.css">
+    <link rel="stylesheet" href="css/left-panel.css">
+    <link rel="stylesheet" href="css/page.css">
+    <link rel="stylesheet" href="css/text-tools.css">
+    <link rel="stylesheet" href="css/header.css">
+    <script src="js/line-numbers.js" defer></script>
+    <script src="js/json-tools.js?v=1" defer></script>
+    <script src="js/header.js" defer></script>
+</head>
+<body>
+
+    <div id="app">
+
+        <header class="landing-header">
+            <h1><span class="word-document">Document</span> <span class="word-tools">Tools</span></h1>
+            <hr class="landing-rule">
+        </header>
+
+        <!-- Top toolbar — action buttons (same layout as pdf.html) -->
+        <div id="toolbar">
+            <button class="tb-btn" id="beautifyBtn" title="Beautify JSON">Beautify</button>
+            <button class="tb-btn" id="minifyBtn" title="Minify JSON">Minify</button>
+            <div class="tb-separator"></div>
+            <button class="tb-btn" id="unescapeBtn" title="Remove escape characters and outer quotes">Unescape</button>
+            <button class="tb-btn" id="escapeBtn" title="Escape and wrap in quotes">Escape</button>
+        </div>
+
+        <div id="main">
+
+            <!-- LEFT PANEL — save button -->
+            <div id="left-panel">
+                <button class="tool-btn" id="saveBtn" disabled title="Сохранить">
+                    <span class="tool-icon">💾</span>
+                    <span class="tool-label">Сохранить</span>
+                </button>
+            </div>
+
+            <!-- CANVAS — editable text area -->
+            <div id="canvas-container">
+                <div id="pages-container">
+                    <textarea id="output" placeholder="Вставьте JSON сюда…"></textarea>
+                </div>
+            </div>
+
+        </div>
+
+    </div>
+
+</body>
+</html>

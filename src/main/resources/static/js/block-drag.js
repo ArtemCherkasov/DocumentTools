@@ -36,6 +36,8 @@ export class BlockDrag {
 
             this.selection.select(id);
 
+            this.model.beginTransaction();
+
             this._drag = {
                 id,
                 startX:      e.clientX,
@@ -104,6 +106,7 @@ export class BlockDrag {
         });
 
         $(document).on('mouseup', () => {
+            if (this._drag) this.model.endTransaction();
             this._drag = null;
         });
     }

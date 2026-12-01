@@ -46,6 +46,8 @@ export class BlockResize {
             if (!block) return;
             if (block.editable === false) return; // locked
 
+            this.model.beginTransaction();
+
             this._resize = {
                 id,
                 dir,
@@ -93,6 +95,7 @@ export class BlockResize {
         });
 
         $(document).on('mouseup', () => {
+            if (this._resize) this.model.endTransaction();
             this._resize = null;
         });
     }

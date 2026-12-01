@@ -1,0 +1,85 @@
+/* Text Tools pages (JSON, XML) — layout reuses base.css, left-panel.css, page.css, header.css, toolbar.css */
+* { margin: 0; padding: 0; box-sizing: border-box; }
+
+body {
+    font-family: 'Times New Roman', Times, serif;
+    color: #000;
+}
+
+#canvas-container {
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-start;
+}
+
+#pages-container {
+    width: 100%;
+    margin-top: 30px;
+}
+
+.tool-btn:disabled {
+    opacity: 0.5;
+    cursor: default;
+}
+
+/* Action buttons in the top toolbar — reuse .tb-btn from toolbar.css */
+.tb-btn {
+    font-family: 'Times New Roman', Times, serif;
+    font-size: 14px;
+    padding: 6px 16px;
+}
+
+/* Line-number gutter wrapper (JSON, XML) */
+.line-number-wrapper {
+    display: flex;
+    width: 100%;
+    min-height: 600px;
+    border: 1px solid var(--color-page-border);
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
+    background: #fff;
+    overflow: hidden;
+}
+
+/* Gutter — line numbers, light gray */
+.line-numbers {
+    flex-shrink: 0;
+    min-width: 44px;
+    padding: 12px 8px 12px 12px;
+    text-align: right;
+    font-family: 'Courier New', monospace;
+    font-size: 14px;
+    line-height: 1.5;
+    color: #c8c8c8;
+    user-select: none;
+    -webkit-user-select: none;
+    overflow: hidden;
+    white-space: pre;
+    border-right: 1px solid #e8e8e8;
+}
+
+/* Textarea — editable, monospace for code */
+#output {
+    flex: 1;
+    min-width: 0;
+    min-height: 600px;
+    padding: 12px;
+    border: none;
+    box-shadow: none;
+    background: #fff;
+    color: #000;
+    font-family: 'Courier New', monospace;
+    font-size: 14px;
+    line-height: 1.5;
+    resize: none;
+    overflow: auto;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+    box-sizing: border-box;
+    user-select: text;
+    -webkit-user-select: text;
+    white-space: pre;
+}
+
+#output::-webkit-scrollbar:vertical {
+    display: none;
+}

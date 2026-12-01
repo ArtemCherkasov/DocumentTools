@@ -16,7 +16,7 @@ function buildBlockMenuItems(model, block, pageView) {
             id:            'editable',
             label:         'Редактировать',
             type:          'checkbox',
-            checkboxSide:  'right',
+            checkboxSide:  'left',
             checked:       block.editable,
             action:        (checked) => {
                 model.updateBlock(block.id, { editable: checked });
@@ -154,6 +154,11 @@ export function buildPageMenu(model, pageId) {
                     action:   () => model.setOrientation(pageId, 'landscape')
                 }
             ]
+        },
+        {
+            id:     'delete',
+            label:  'Удалить',
+            action: () => model.removePage(pageId)
         }
     ];
 }

@@ -58,6 +58,12 @@ export class DocumentModel {
         /** @type {number} — next z-index for layering */
         this._nextZIndex = 1;
 
+        // --- undo/redo ---
+        this._undoStack   = [];
+        this._redoStack   = [];
+        this._batchActive = false;
+        this._maxHistory  = 50;
+
         // --- minimal event emitter ---
         this._listeners = {};
     }
@@ -75,10 +81,55 @@ export class DocumentModel {
     }
 
     /* ----------------------------------------------------------------------
+       Undo / Redo
+       ---------------------------------------------------------------------- */
+
+    _checkpoint() {
+        if (this._batchActive) return;
+        this._undoStack.push(JSON.parse(JSON.stringify(this.toJSON())));
+        this._redoStack = [];
+        if (this._undoStack.length > this._maxHistory) this._undoStack.shift();
+    }
+
+    beginTransaction() {
+        if (this._batchActive) return;
+        this._undoStack.push(JSON.parse(JSON.stringify(this.toJSON())));
+        this._redoStack = [];
+        if (this._undoStack.length > this._maxHistory) this._undoStack.shift();
+        this._batchActive = true;
+    }
+
+    endTransaction() {
+        this._batchActive = false;
+    }
+
+    undo() {
+        if (this._undoStack.length === 0) return false;
+        this._redoStack.push(JSON.parse(JSON.stringify(this.toJSON())));
+        const snapshot = this._undoStack.pop();
+        this.fromJSON(snapshot, false);
+        return true;
+    }
+
+    redo() {
+        if (this._redoStack.length === 0) return false;
+        this._undoStack.push(JSON.parse(JSON.stringify(this.toJSON())));
+        const snapshot = this._redoStack.pop();
+        this.fromJSON(snapshot, false);
+        return true;
+    }
+
+    clearHistory() {
+        this._undoStack = [];
+        this._redoStack = [];
+    }
+
+    /* ----------------------------------------------------------------------
        Block CRUD
        ---------------------------------------------------------------------- */
 
     addBlock(partial = {}) {
+        this._checkpoint();
         const block = {
             id:                this.nextId++,
             type:              partial.type    || 'text',
@@ -114,6 +165,7 @@ export class DocumentModel {
     }
 
     removeBlock(id) {
+        this._checkpoint();
         const idx = this.blocks.findIndex(b => b.id === id);
         if (idx === -1) return;
         this.blocks.splice(idx, 1);
@@ -131,6 +183,7 @@ export class DocumentModel {
     }
 
     updateBlock(id, patch) {
+        this._checkpoint();
         const block = this.getBlock(id);
         if (!block) return;
 
@@ -154,6 +207,7 @@ export class DocumentModel {
        ---------------------------------------------------------------------- */
 
     addPage(partial = {}) {
+        this._checkpoint();
         const lastPage = this.pages[this.pages.length - 1];
         const page = {
             id:          this.nextPageId++,
@@ -177,6 +231,7 @@ export class DocumentModel {
     }
 
     removePage(id) {
+        this._checkpoint();
         if (this.pages.length <= 1) return; // keep at least one page
         const idx = this.pages.findIndex(p => p.id === id);
         if (idx === -1) return;
@@ -210,6 +265,7 @@ export class DocumentModel {
     }
 
     setOrientation(pageId, orientation) {
+        this._checkpoint();
         const page = this.getPage(pageId);
         if (!page) return;
         page.orientation = orientation;
@@ -228,6 +284,7 @@ export class DocumentModel {
        ---------------------------------------------------------------------- */
 
     addTableRow(blockId) {
+        this._checkpoint();
         const block = this.getBlock(blockId);
         if (!block || block.type !== 'table') return;
         block.rows++;
@@ -241,6 +298,7 @@ export class DocumentModel {
     }
 
     removeTableRow(blockId) {
+        this._checkpoint();
         const block = this.getBlock(blockId);
         if (!block || block.type !== 'table' || block.rows <= 1) return;
         block.rows--;
@@ -259,6 +317,7 @@ export class DocumentModel {
     }
 
     addTableColumn(blockId) {
+        this._checkpoint();
         const block = this.getBlock(blockId);
         if (!block || block.type !== 'table') return;
         block.cols++;
@@ -268,6 +327,7 @@ export class DocumentModel {
     }
 
     removeTableColumn(blockId) {
+        this._checkpoint();
         const block = this.getBlock(blockId);
         if (!block || block.type !== 'table' || block.cols <= 1) return;
         block.cols--;
@@ -283,6 +343,7 @@ export class DocumentModel {
     }
 
     updateCell(blockId, row, col, patch) {
+        this._checkpoint();
         const block = this.getBlock(blockId);
         if (!block || block.type !== 'table') return;
         const idx = row * block.cols + col;
@@ -367,7 +428,7 @@ export class DocumentModel {
         };
     }
 
-    fromJSON(json) {
+    fromJSON(json, resetHistory = true) {
         this.version = json.version || SCHEMA_VERSION;
         this.name    = json.name || '';
 
@@ -419,6 +480,7 @@ export class DocumentModel {
         this._nextZIndex  = this.blocks.length ? Math.max(...this.blocks.map(b => b.zIndex || 0)) + 1 : 1;
         this.activePageId = this.pages[0].id;
         this.selectedId   = null;
+        if (resetHistory) this.clearHistory();
         this._emit('change', { type: 'load' });
     }
 

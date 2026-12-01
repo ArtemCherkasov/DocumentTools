@@ -74,6 +74,21 @@ function init() {
 
     // ── Model event wiring ──
 
+    // ── Undo/Redo keyboard shortcuts ──
+    $(document).on('keydown', (e) => {
+        if ($(e.target).is('.block.editing, .block-table-cell.editing, input, textarea, select')) return;
+
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+            e.preventDefault();
+            const ok = e.shiftKey ? model.redo() : model.undo();
+            if (ok) {
+                selection.deselect();
+                indicators.hide();
+                toolbar.syncToolbar();
+            }
+        }
+    });
+
     model.on('select', (id) => {
         selection.onSelectionChange(id);
         toolbar.syncToolbar();
