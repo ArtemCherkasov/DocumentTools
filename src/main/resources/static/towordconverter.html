@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link rel="icon" type="image/svg+xml" href="favicon.svg">
+    <title>PDF to Word Converter</title>
+    <link rel="stylesheet" href="css/base.css">
+    <link rel="stylesheet" href="css/left-panel.css">
+    <link rel="stylesheet" href="css/page.css">
+    <link rel="stylesheet" href="css/toword-converter.css">
+    <link rel="stylesheet" href="css/header.css">
+    <script src="js/toword-converter.js?v=1" defer></script>
+    <script src="js/header.js" defer></script>
+</head>
+<body>
+
+    <div id="app">
+
+        <header class="landing-header">
+            <h1><span class="word-document">Document</span> <span class="word-tools">Tools</span></h1>
+            <hr class="landing-rule">
+        </header>
+
+        <div id="main">
+
+            <!-- LEFT PANEL — upload PDF + save Word -->
+            <div id="left-panel">
+                <button class="tool-btn" id="uploadPdfBtn" title="Загрузить PDF документ">
+                    <span class="tool-icon">📤</span>
+                    <span class="tool-label">Загрузить PDF</span>
+                </button>
+                <button class="tool-btn" id="saveWordBtn" disabled title="Сохранить Word документ">
+                    <span class="tool-icon">💾</span>
+                    <span class="tool-label">Сохранить Word</span>
+                </button>
+            </div>
+
+            <!-- CANVAS — desk background, centered PDF preview -->
+            <div id="canvas-container">
+                <div id="pages-container">
+
+                    <div class="pdf-preview-wrap">
+                        <embed id="pdfEmbed" type="application/pdf" hidden>
+                        <div class="pdf-empty" id="pdfEmpty">Загрузите PDF документ для конвертации</div>
+                    </div>
+
+                </div>
+            </div>
+
+        </div>
+
+    </div>
+
+</body>
+</html>
