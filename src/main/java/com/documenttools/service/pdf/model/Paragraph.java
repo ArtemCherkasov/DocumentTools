@@ -11,5 +11,13 @@ public record Paragraph(
         TextAlignment alignment,
         float leftIndent,
         boolean isListItem,
-        boolean isNumbered
-) {}
+        boolean isNumbered,
+        String numberPrefix,
+        int numberStart
+) {
+    /** Legacy constructor without numbering info. */
+    public Paragraph(List<StyledLine> lines, TextAlignment alignment, float leftIndent,
+                     boolean isListItem, boolean isNumbered) {
+        this(lines, alignment, leftIndent, isListItem, isNumbered, "", 0);
+    }
+}

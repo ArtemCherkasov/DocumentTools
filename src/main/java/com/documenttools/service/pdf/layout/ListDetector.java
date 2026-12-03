@@ -18,13 +18,11 @@ public class ListDetector {
     private static final Pattern NUMBERED_PATTERN = Pattern.compile("^\\d+(\\.\\d+)*\\.?\\s");
 
     public List<Paragraph> detectLists(List<Paragraph> paragraphs) {
-        // First pass: identify which paragraphs match the numbered pattern
         boolean[] isNumberedCandidate = new boolean[paragraphs.size()];
         for (int i = 0; i < paragraphs.size(); i++) {
             isNumberedCandidate[i] = matchesNumberedPattern(paragraphs.get(i));
         }
 
-        // Second pass: only mark as numbered if >= 2 consecutive candidates
         List<Paragraph> result = new ArrayList<>();
         for (int i = 0; i < paragraphs.size(); i++) {
             Paragraph para = paragraphs.get(i);
@@ -57,27 +55,38 @@ public class ListDetector {
         String firstText = firstLine.fragments().get(0).text();
         if (firstText == null || firstText.isEmpty()) return para;
 
-        // Check for bullet marker "•"
         if (firstText.startsWith("•")) {
-            return markAsList(para, true, false, stripMarker(firstLine, "•"));
+            return markAsList(para, true, false, stripMarker(firstLine, "•"), "", 0);
         }
-
-        // Check for filled square bullet "■"
         if (firstText.startsWith("\u25A0")) {
-            return markAsList(para, true, false, stripMarker(firstLine, "\u25A0"));
+            return markAsList(para, true, false, stripMarker(firstLine, "\u25A0"), "", 0);
         }
-
-        // Check for Webdings "<" glyph (bullet)
         if (firstText.startsWith("<")) {
-            return markAsList(para, true, false, stripMarker(firstLine, "<"));
+            return markAsList(para, true, false, stripMarker(firstLine, "<"), "", 0);
         }
 
-        // Check for numbered list "N." or "N.N." — strip prefix to avoid duplication
         if (allowNumbered) {
             Matcher m = NUMBERED_PATTERN.matcher(firstText);
             if (m.find()) {
                 String matched = m.group().strip();
-                return markAsList(para, false, true, stripMarker(firstLine, matched));
+                // Parse prefix and start number from matched string like "15.1.12"
+                String numPart = matched.replaceAll("[.\\s]+$", ""); // strip trailing dot/space
+                String[] segments = numPart.split("\\.");
+                String prefix = "";
+                int start = 1;
+                if (segments.length > 1) {
+                    StringBuilder pb = new StringBuilder();
+                    for (int s = 0; s < segments.length - 1; s++) {
+                        if (s > 0) pb.append(".");
+                        pb.append(segments[s]);
+                    }
+                    pb.append(".");
+                    prefix = pb.toString();
+                    start = Integer.parseInt(segments[segments.length - 1]);
+                } else if (segments.length == 1 && !segments[0].isEmpty()) {
+                    start = Integer.parseInt(segments[0]);
+                }
+                return markAsList(para, false, true, stripMarker(firstLine, matched), prefix, start);
             }
         }
 
@@ -101,13 +110,13 @@ public class ListDetector {
     }
 
     private Paragraph markAsList(Paragraph para, boolean isBullet, boolean isNumbered,
-                                  StyledLine modifiedFirstLine) {
+                                  StyledLine modifiedFirstLine, String numberPrefix, int numberStart) {
         List<StyledLine> lines = new ArrayList<>();
         lines.add(modifiedFirstLine);
         for (int i = 1; i < para.lines().size(); i++) {
             lines.add(para.lines().get(i));
         }
         return new Paragraph(lines, para.alignment(), para.leftIndent(),
-                isBullet || isNumbered, isNumbered);
+                isBullet || isNumbered, isNumbered, numberPrefix, numberStart);
     }
 }

@@ -3,11 +3,16 @@ package com.documenttools.service.pdf;
 import com.documenttools.service.pdf.model.ExtractedImage;
 import org.apache.pdfbox.contentstream.PDFStreamEngine;
 import org.apache.pdfbox.contentstream.operator.Operator;
+import org.apache.pdfbox.contentstream.operator.state.Concatenate;
+import org.apache.pdfbox.contentstream.operator.state.Restore;
+import org.apache.pdfbox.contentstream.operator.state.Save;
+import org.apache.pdfbox.contentstream.operator.state.SetGraphicsStateParameters;
 import org.apache.pdfbox.cos.COSBase;
 import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.graphics.PDXObject;
+import org.apache.pdfbox.pdmodel.graphics.form.PDFormXObject;
 import org.apache.pdfbox.pdmodel.graphics.image.PDImageXObject;
 import org.apache.pdfbox.util.Matrix;
 
@@ -24,9 +29,6 @@ import java.util.List;
  */
 public class PdfImageExtractor {
 
-    /**
-     * Extract all images from a single page (0-based index) with placement info.
-     */
     public List<ExtractedImage> extractImages(PDDocument pdf, int pageIndex) {
         List<ExtractedImage> images = new ArrayList<>();
         try {
@@ -55,6 +57,11 @@ public class PdfImageExtractor {
             this.pageIndex = pageIndex;
             this.pageHeight = pageHeight;
             this.pageArea = pageArea;
+            // Register operators needed for CTM tracking
+            addOperator(new Concatenate(this));                       // cm
+            addOperator(new Save(this));                              // q
+            addOperator(new Restore(this));                           // Q
+            addOperator(new SetGraphicsStateParameters(this));        // gs
         }
 
         @Override
@@ -65,9 +72,12 @@ public class PdfImageExtractor {
                     PDXObject xobj = getResources().getXObject(objectName);
                     if (xobj instanceof PDImageXObject img) {
                         addImage(img);
+                    } else if (xobj instanceof PDFormXObject form) {
+                        // Recurse into Form XObject (backgrounds are drawn this way)
+                        showForm(form);
                     }
                 } catch (Exception e) {
-                    // Skip unreadable image
+                    // Skip unreadable image/form
                 }
             }
             super.processOperator(operator, operands);
@@ -80,7 +90,6 @@ public class PdfImageExtractor {
             float w = ctm.getScalingFactorX();
             float h = ctm.getScalingFactorY();
 
-            // Convert Y to top-down
             float yTopDown = pageHeight - y - h;
 
             BufferedImage image = img.getImage();

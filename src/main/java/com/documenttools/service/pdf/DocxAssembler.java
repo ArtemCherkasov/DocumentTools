@@ -16,6 +16,8 @@ import org.apache.poi.xwpf.model.XWPFHeaderFooterPolicy;
 import org.apache.poi.xwpf.usermodel.BreakType;
 import org.apache.poi.xwpf.usermodel.ParagraphAlignment;
 import org.apache.poi.xwpf.usermodel.XWPFDocument;
+import org.apache.poi.xwpf.usermodel.XWPFHeader;
+import org.apache.poi.xwpf.usermodel.XWPFFooter;
 import org.apache.poi.xwpf.usermodel.XWPFParagraph;
 import org.apache.poi.xwpf.usermodel.XWPFRun;
 import org.apache.poi.xwpf.usermodel.XWPFTable;
@@ -34,7 +36,9 @@ import org.openxmlformats.schemas.wordprocessingml.x2006.main.STUnderline;
 import java.io.IOException;
 import java.math.BigInteger;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.regex.Pattern;
 
 /**
@@ -45,10 +49,11 @@ public class DocxAssembler {
 
     private static final float POINTS_TO_TWIPS = 20.0f;
     private static final Pattern URL_PATTERN = Pattern.compile(
-            "(https?://[\\w\\-._~:/?#@!$&'()*+,;=%]+)");
+            "(https?://[\\w\\-._~:/?#@!$&'()*+,;=%]+|www\\.[\\w\\-._~:/?#@!$&'()*+,;=%]+)");
     private static final Pattern EMAIL_PATTERN = Pattern.compile(
             "([\\w.\\-]+@[\\w.\\-]+\\.\\w{2,})");
     private final FontMapper fontMapper = new FontMapper();
+    private final Map<String, String> relIdCache = new HashMap<>();
     private NumberingHelper numberingHelper;
 
     public XWPFDocument assemble(List<AnalyzedPage> pages, PDDocument pdf,
@@ -57,12 +62,13 @@ public class DocxAssembler {
         XWPFDocument docx = new XWPFDocument();
         if (pages.isEmpty()) return docx;
 
-        // Set up the first section's layout (document-level sectPr)
-        CTSectPr currentSectPr = setPageLayout(docx, pdf, pages.get(0).margins());
+        // Set up document-level sectPr (will be assigned to the LAST section)
+        setPageLayout(docx, pdf, pages.get(pages.size() - 1).margins());
         numberingHelper = new NumberingHelper();
 
         // Group pages into sections by header/footer changes
         int sectionStart = 0;
+        CTSectPr currentSectPr = null; // will be created on first sectionEnd
         for (int i = 0; i < pages.size(); i++) {
             boolean sectionEnd = (i == pages.size() - 1) ||
                     !sameHeaderFooter(pages.get(i), pages.get(i + 1));
@@ -102,13 +108,16 @@ public class DocxAssembler {
             }
 
             if (sectionEnd) {
+                // Create sectPr for this section
+                if (i < pages.size() - 1) {
+                    // Non-last section: paragraph-level sectPr on a dedicated empty paragraph
+                    currentSectPr = addSectionBreak(docx, pdf, pages.get(sectionStart).margins());
+                } else {
+                    // Last section: use document-level sectPr
+                    currentSectPr = docx.getDocument().getBody().getSectPr();
+                }
                 // Create header/footer for this section, bound to currentSectPr
                 createHeaderFooter(docx, pages.get(sectionStart), currentSectPr);
-
-                if (i < pages.size() - 1) {
-                    // Start a new section with its own sectPr on a dedicated empty paragraph
-                    currentSectPr = addSectionBreak(docx, pdf, pages.get(sectionStart).margins());
-                }
                 sectionStart = i + 1;
             }
         }
@@ -140,62 +149,64 @@ public class DocxAssembler {
         return Float.MAX_VALUE; // tables and empty blocks render after images
     }
 
-    /** Create header/footer parts bound to a specific section's sectPr. */
+    /** Create header/footer parts bound to a specific section's sectPr.
+     *  Paragraphs are created directly in the header/footer part to avoid
+     *  POI copying them into the body (п.12). */
     private void createHeaderFooter(XWPFDocument docx, AnalyzedPage page, CTSectPr sectPr) {
         try {
             XWPFHeaderFooterPolicy policy = new XWPFHeaderFooterPolicy(docx, sectPr);
 
             if (!page.headerLines().isEmpty()) {
-                XWPFParagraph[] headerParas = buildHeaderFooterParas(docx, page.headerLines(), page.margins());
-                policy.createHeader(XWPFHeaderFooterPolicy.DEFAULT, headerParas);
+                XWPFHeader header = policy.createHeader(XWPFHeaderFooterPolicy.DEFAULT);
+                for (StyledLine line : page.headerLines()) {
+                    if (line.fragments().isEmpty()) continue;
+                    XWPFParagraph p = header.createParagraph();
+                    renderLineRuns(p, line);
+                }
             }
             if (!page.footerLines().isEmpty()) {
-                XWPFParagraph[] footerParas = buildHeaderFooterParas(docx, page.footerLines(), page.margins());
-                policy.createFooter(XWPFHeaderFooterPolicy.DEFAULT, footerParas);
+                XWPFFooter footer = policy.createFooter(XWPFHeaderFooterPolicy.DEFAULT);
+                for (StyledLine line : page.footerLines()) {
+                    if (line.fragments().isEmpty()) continue;
+                    XWPFParagraph p = footer.createParagraph();
+                    renderLineRuns(p, line);
+                }
             }
         } catch (Exception e) {
             // Header/footer creation can fail if policy already exists
         }
     }
 
-    private XWPFParagraph[] buildHeaderFooterParas(XWPFDocument docx, List<StyledLine> lines,
-                                                     PageMargins margins) {
-        List<XWPFParagraph> paras = new ArrayList<>();
-        for (StyledLine line : lines) {
-            if (line.fragments().isEmpty()) continue;
-            XWPFParagraph p = docx.createParagraph();
+    /** Render styled line runs into an existing paragraph (used for header/footer). */
+    private void renderLineRuns(XWPFParagraph p, StyledLine line) {
+        StyledFragment prevFrag = null;
+        for (StyledFragment frag : line.fragments()) {
+            String text = frag.text();
+            if (text == null || text.isEmpty()) continue;
 
-            StyledFragment prevFrag = null;
-            for (StyledFragment frag : line.fragments()) {
-                String text = frag.text();
-                if (text == null || text.isEmpty()) continue;
-
-                if (prevFrag != null) {
-                    float prevEndX = prevFrag.x() + prevFrag.width();
-                    float gap = frag.x() - prevEndX;
-                    if (gap > 1.5f) {
-                        int numSpaces = Math.max(1, (int) Math.round(gap / 3.5f));
-                        XWPFRun spacer = p.createRun();
-                        spacer.setText(" ".repeat(numSpaces));
-                    }
+            if (prevFrag != null) {
+                float prevEndX = prevFrag.x() + prevFrag.width();
+                float gap = frag.x() - prevEndX;
+                if (gap > 1.5f) {
+                    int numSpaces = Math.max(1, (int) Math.round(gap / 3.5f));
+                    XWPFRun spacer = p.createRun();
+                    spacer.setText(" ".repeat(numSpaces));
                 }
-
-                XWPFRun run = p.createRun();
-                run.setText(text);
-                var fm = fontMapper.map(frag.fontName());
-                run.setFontFamily(fm.fontName());
-                run.setFontSize(Math.round(frag.fontSize()));
-                if (frag.bold() || fm.forceBold()) run.setBold(true);
-                if (frag.italic() || fm.forceItalic()) run.setItalic(true);
-                String color = frag.color();
-                if (color != null && !color.equals("000000")) {
-                    run.setColor(color);
-                }
-                prevFrag = frag;
             }
-            paras.add(p);
+
+            XWPFRun run = p.createRun();
+            run.setText(text);
+            var fm = fontMapper.map(frag.fontName());
+            run.setFontFamily(fm.fontName());
+            run.setFontSize(Math.round(frag.fontSize()));
+            if (frag.bold() || fm.forceBold()) run.setBold(true);
+            if (frag.italic() || fm.forceItalic()) run.setItalic(true);
+            String color = frag.color();
+            if (color != null && !color.equals("000000")) {
+                run.setColor(color);
+            }
+            prevFrag = frag;
         }
-        return paras.toArray(new XWPFParagraph[0]);
     }
 
     private void renderParagraph(XWPFDocument docx, Paragraph para,
@@ -209,7 +220,7 @@ public class DocxAssembler {
         if (para.isListItem()) {
             try {
                 BigInteger numId = para.isNumbered()
-                        ? numberingHelper.getNumberedNumId(docx)
+                        ? numberingHelper.getNumberedNumId(docx, para.numberPrefix(), para.numberStart())
                         : numberingHelper.getBulletNumId(docx);
                 p.setNumID(numId);
             } catch (Exception ignored) {}
@@ -295,10 +306,14 @@ public class DocxAssembler {
     private void createHyperlinkRun(XWPFDocument docx, XWPFParagraph p, String text,
                                      StyledFragment frag, Hyperlink link) {
         try {
-            String relId = docx.getPackagePart().addExternalRelationship(
-                    link.uri(),
-                    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink"
-            ).getId();
+            String relId = relIdCache.get(link.uri());
+            if (relId == null) {
+                relId = docx.getPackagePart().addExternalRelationship(
+                        link.uri(),
+                        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink"
+                ).getId();
+                relIdCache.put(link.uri(), relId);
+            }
 
             CTHyperlink hyperlink = p.getCTP().addNewHyperlink();
             hyperlink.setId(relId);
@@ -326,11 +341,14 @@ public class DocxAssembler {
         var urlM = URL_PATTERN.matcher(text);
         if (urlM.find()) {
             linkText = urlM.group(1);
-            uri = linkText;
+            // Strip trailing punctuation
+            linkText = linkText.replaceAll("[.,;:)\"]+$", "");
+            uri = linkText.startsWith("www.") ? "https://" + linkText : linkText;
         } else {
             var emailM = EMAIL_PATTERN.matcher(text);
             if (emailM.find()) {
                 linkText = emailM.group(1);
+                linkText = linkText.replaceAll("[.,;:)\"]+$", "");
                 uri = "mailto:" + linkText;
             }
         }
@@ -470,17 +488,24 @@ public class DocxAssembler {
 
     private void fillSectPr(CTSectPr sectPr, PDDocument pdf, PageMargins margins) {
         PDRectangle mediaBox = pdf.getPage(0).getMediaBox();
-        long widthTwips = (long) (mediaBox.getWidth() * POINTS_TO_TWIPS);
-        long heightTwips = (long) (mediaBox.getHeight() * POINTS_TO_TWIPS);
+        float pageWidth = mediaBox.getWidth();
+        float pageHeight = mediaBox.getHeight();
+        long widthTwips = (long) (pageWidth * POINTS_TO_TWIPS);
+        long heightTwips = (long) (pageHeight * POINTS_TO_TWIPS);
 
         CTPageSz pageSize = sectPr.isSetPgSz() ? sectPr.getPgSz() : sectPr.addNewPgSz();
         pageSize.setW(BigInteger.valueOf(widthTwips));
         pageSize.setH(BigInteger.valueOf(heightTwips));
 
         CTPageMar mar = sectPr.isSetPgMar() ? sectPr.getPgMar() : sectPr.addNewPgMar();
-        mar.setTop(BigInteger.valueOf((long) (margins.top() * POINTS_TO_TWIPS)));
-        mar.setBottom(BigInteger.valueOf((long) (margins.bottom() * POINTS_TO_TWIPS)));
+        // top/bottom: PageMarginsDetector returns 0/pageHeight (Phase 1), use reasonable defaults
+        mar.setTop(BigInteger.valueOf((long) (36 * POINTS_TO_TWIPS)));
+        mar.setBottom(BigInteger.valueOf((long) (36 * POINTS_TO_TWIPS)));
         mar.setLeft(BigInteger.valueOf((long) (margins.left() * POINTS_TO_TWIPS)));
-        mar.setRight(BigInteger.valueOf((long) (margins.right() * POINTS_TO_TWIPS)));
+        // right margin = pageWidth - right edge of text
+        mar.setRight(BigInteger.valueOf((long) ((pageWidth - margins.right()) * POINTS_TO_TWIPS)));
+        // header/footer distances from page edge
+        mar.setHeader(BigInteger.valueOf((long) (12 * POINTS_TO_TWIPS)));
+        mar.setFooter(BigInteger.valueOf((long) (22 * POINTS_TO_TWIPS)));
     }
 }
