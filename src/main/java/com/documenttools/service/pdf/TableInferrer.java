@@ -235,8 +235,7 @@ public class TableInferrer {
     private boolean hasTableStructure(StyledLine line) {
         List<StyledFragment> frags = line.fragments();
         if (frags.size() < MIN_TABLE_COLS) return false;
-        // Many fragments indicate a grid row even with small inter-column gaps
-        if (frags.size() >= 5) return true;
+        // At least one column-level gap between adjacent fragments
         for (int i = 1; i < frags.size(); i++) {
             float prevEnd = frags.get(i - 1).x() + frags.get(i - 1).width();
             float gap = frags.get(i).x() - prevEnd;

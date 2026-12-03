@@ -5,6 +5,7 @@ import com.documenttools.service.pdf.model.Paragraph;
 import com.documenttools.service.pdf.model.StyledFragment;
 import com.documenttools.service.pdf.model.StyledLine;
 import com.documenttools.service.pdf.model.TextAlignment;
+import com.documenttools.service.pdf.layout.ListDetector;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -49,8 +50,10 @@ public class ParagraphMerger {
             boolean terminatorBreak = endsWithTerminator && gap > naturalSpacing * 0.8f;
             // 3. Significant indent change (different section/item)
             boolean indentBreak = indentChange > 15.0f && gap > naturalSpacing * 0.8f;
+            // 4. Current line starts with a list-marker glyph → new list item
+            boolean markerStart = startsWithMarker(line);
 
-            if (bigGap || terminatorBreak || indentBreak) {
+            if (bigGap || terminatorBreak || indentBreak || markerStart) {
                 paragraphs.add(buildParagraph(currentPar, column));
                 currentPar = new ArrayList<>();
             }
@@ -130,6 +133,16 @@ public class ParagraphMerger {
             return TextAlignment.JUSTIFY;
         }
         return TextAlignment.LEFT;
+    }
+
+    private boolean startsWithMarker(StyledLine line) {
+        for (StyledFragment f : line.fragments()) {
+            String t = f.text();
+            if (t != null && !t.isEmpty()) {
+                return ListDetector.stripLeadingMarker(t) != null;
+            }
+        }
+        return false;
     }
 
     private boolean endsWithTerminator(StyledLine line) {

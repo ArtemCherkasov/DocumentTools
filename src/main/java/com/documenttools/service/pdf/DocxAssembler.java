@@ -10,6 +10,7 @@ import com.documenttools.service.pdf.model.StyledFragment;
 import com.documenttools.service.pdf.model.StyledLine;
 import com.documenttools.service.pdf.model.TableData;
 import com.documenttools.service.pdf.model.TextAlignment;
+import com.documenttools.service.pdf.layout.ListDetector;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.apache.poi.xwpf.model.XWPFHeaderFooterPolicy;
@@ -342,13 +343,20 @@ public class DocxAssembler {
         if (hyperlinks == null || hyperlinks.isEmpty()) return null;
         float fragX = frag.x();
         float fragEndX = frag.x() + frag.width();
+        float fragCenterX = fragX + frag.width() / 2f;
         for (Hyperlink h : hyperlinks) {
             float hEndX = h.x() + h.width();
             float hEndY = h.y() + h.height();
-            boolean xOverlap = fragX < hEndX && fragEndX > h.x();
-            // Require fragment Y to be within the hyperlink's Y range (not just ±2pt of edges)
             boolean yMatch = fragY >= h.y() - 1 && fragY <= hEndY + 1;
-            if (xOverlap && yMatch) {
+            if (!yMatch) continue;
+            // Fragment center must lie inside annotation rect, or intersection
+            // must cover >= 50% of fragment width (prevents false neighbour links)
+            boolean centerInRect = fragCenterX >= h.x() && fragCenterX <= hEndX;
+            float intersectStart = Math.max(fragX, h.x());
+            float intersectEnd = Math.min(fragEndX, hEndX);
+            float intersectWidth = Math.max(0, intersectEnd - intersectStart);
+            boolean areaMatch = intersectWidth >= frag.width() * 0.5f;
+            if (centerInRect || areaMatch) {
                 return h;
             }
         }
@@ -565,15 +573,27 @@ public class DocxAssembler {
                 if (!cell.text().isEmpty()) {
                     tc.setText("");
                     XWPFParagraph cp = tc.getParagraphs().get(0);
+
+                    // Font-independent marker detection inside table cells
+                    String cellText = cell.text();
+                    String stripped = ListDetector.stripLeadingMarker(cellText);
+                    if (stripped != null) {
+                        try {
+                            BigInteger bulletNumId = numberingHelper.getBulletNumId(docx);
+                            cp.setNumID(bulletNumId);
+                        } catch (Exception ignored) {}
+                        cellText = stripped;
+                    }
+
                     StyledFragment frag = new StyledFragment(
-                            cell.text(), cell.fontName(), cell.fontSize(),
+                            cellText, cell.fontName(), cell.fontSize(),
                             cell.bold(), cell.italic(), cell.color(),
                             cell.x(), cell.width());
                     Hyperlink link = findHyperlink(frag, cell.y(), pageHyperlinks);
                     if (link != null) {
-                        createHyperlinkRun(docx, cp, cell.text(), frag, link);
-                    } else if (!tryLinkify(docx, cp, cell.text(), frag)) {
-                        addStyledRun(cp, frag, cell.text());
+                        createHyperlinkRun(docx, cp, cellText, frag, link);
+                    } else if (!tryLinkify(docx, cp, cellText, frag)) {
+                        addStyledRun(cp, frag, cellText);
                     }
                 } else {
                     tc.setText("");

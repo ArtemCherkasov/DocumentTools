@@ -17,6 +17,49 @@ public class ListDetector {
 
     private static final Pattern NUMBERED_PATTERN = Pattern.compile("^\\d+(\\.\\d+)*\\.?\\s");
 
+    // Markers safe to detect via startsWith (including with leading whitespace)
+    private static final String[] STARTS_WITH_MARKERS = {
+        "\u2022",  // •
+        "\u25A0",  // ■
+        "\u2023",  // ‣
+        "\u00B7",  // ·
+        "\u25CB",  // ○
+        "<",       // Webdings arrow
+    };
+    // Markers that should only match as a standalone short fragment
+    private static final String[] STANDALONE_ONLY_MARKERS = {
+        "V",       // checkmark glyph (Webdings/Wingdings)
+    };
+    // Combined list for standalone fragment checks
+    private static final String[] ALL_MARKERS;
+    static {
+        ALL_MARKERS = new String[STARTS_WITH_MARKERS.length + STANDALONE_ONLY_MARKERS.length];
+        System.arraycopy(STARTS_WITH_MARKERS, 0, ALL_MARKERS, 0, STARTS_WITH_MARKERS.length);
+        System.arraycopy(STANDALONE_ONLY_MARKERS, 0, ALL_MARKERS, STARTS_WITH_MARKERS.length, STANDALONE_ONLY_MARKERS.length);
+    }
+
+    /**
+     * Static helper: detect a leading list-marker glyph in text and return
+     * the text with the marker stripped, or null if no marker is found.
+     * Used by DocxAssembler for table-cell marker detection.
+     */
+    public static String stripLeadingMarker(String text) {
+        if (text == null || text.isEmpty()) return null;
+        String stripped = text.stripLeading();
+        for (String marker : STARTS_WITH_MARKERS) {
+            if (stripped.startsWith(marker)) {
+                return stripped.substring(marker.length()).stripLeading();
+            }
+        }
+        // Standalone-only markers: match only if entire stripped text is the marker
+        for (String marker : STANDALONE_ONLY_MARKERS) {
+            if (stripped.equals(marker)) {
+                return "";
+            }
+        }
+        return null;
+    }
+
     public List<Paragraph> detectLists(List<Paragraph> paragraphs) {
         boolean[] isNumberedCandidate = new boolean[paragraphs.size()];
         for (int i = 0; i < paragraphs.size(); i++) {
@@ -41,9 +84,13 @@ public class ListDetector {
         if (para.lines().isEmpty()) return false;
         StyledLine firstLine = para.lines().get(0);
         if (firstLine.fragments().isEmpty()) return false;
-        String firstText = firstLine.fragments().get(0).text();
-        if (firstText == null || firstText.isEmpty()) return false;
-        return NUMBERED_PATTERN.matcher(firstText).find();
+        for (StyledFragment f : firstLine.fragments()) {
+            String t = f.text();
+            if (t != null && !t.isEmpty()) {
+                return NUMBERED_PATTERN.matcher(t.stripLeading()).find();
+            }
+        }
+        return false;
     }
 
     private Paragraph detectList(Paragraph para, boolean allowNumbered) {
@@ -52,21 +99,45 @@ public class ListDetector {
         StyledLine firstLine = para.lines().get(0);
         if (firstLine.fragments().isEmpty()) return para;
 
-        String firstText = firstLine.fragments().get(0).text();
-        if (firstText == null || firstText.isEmpty()) return para;
+        // Find the first non-empty fragment (skip leading empty fragments)
+        int firstFragIdx = -1;
+        for (int fi = 0; fi < firstLine.fragments().size(); fi++) {
+            String t = firstLine.fragments().get(fi).text();
+            if (t != null && !t.isEmpty()) {
+                firstFragIdx = fi;
+                break;
+            }
+        }
+        if (firstFragIdx < 0) return para;
 
-        if (firstText.startsWith("•")) {
-            return markAsList(para, true, false, stripMarker(firstLine, "•"), "", 0);
+        String firstText = firstLine.fragments().get(firstFragIdx).text();
+        String trimmedText = firstText.stripLeading();
+
+        // Font-independent glyph detection: startsWith markers
+        for (String marker : STARTS_WITH_MARKERS) {
+            if (trimmedText.startsWith(marker)) {
+                String remainder = trimmedText.substring(marker.length()).stripLeading();
+                if (!remainder.isEmpty() || firstLine.fragments().size() > firstFragIdx + 1) {
+                    return markAsList(para, true, false, stripMarkerAtIndex(firstLine, firstFragIdx, marker), "", 0);
+                }
+            }
         }
-        if (firstText.startsWith("\u25A0")) {
-            return markAsList(para, true, false, stripMarker(firstLine, "\u25A0"), "", 0);
+
+        // Standalone marker fragment: fragment is just the marker glyph,
+        // text content is in subsequent fragments
+        String firstStripped = firstText.strip();
+        for (String marker : ALL_MARKERS) {
+            if (firstStripped.equals(marker) && firstLine.fragments().size() > firstFragIdx + 1) {
+                return markAsList(para, true, false, removeFragmentAtIndex(firstLine, firstFragIdx), "", 0);
+            }
         }
-        if (firstText.startsWith("<")) {
-            return markAsList(para, true, false, stripMarker(firstLine, "<"), "", 0);
-        }
+
+        // Fallback: scan all lines and all fragments for a leading marker
+        Paragraph markerPara = scanAllLinesForMarker(para);
+        if (markerPara != null) return markerPara;
 
         if (allowNumbered) {
-            Matcher m = NUMBERED_PATTERN.matcher(firstText);
+            Matcher m = NUMBERED_PATTERN.matcher(trimmedText);
             if (m.find()) {
                 String matched = m.group().strip();
                 // Parse prefix and start number from matched string like "15.1.12"
@@ -86,26 +157,78 @@ public class ListDetector {
                 } else if (segments.length == 1 && !segments[0].isEmpty()) {
                     start = Integer.parseInt(segments[0]);
                 }
-                return markAsList(para, false, true, stripMarker(firstLine, matched), prefix, start);
+                return markAsList(para, false, true, stripMarkerAtIndex(firstLine, firstFragIdx, matched), prefix, start);
             }
         }
 
         return para;
     }
 
-    private StyledLine stripMarker(StyledLine line, String marker) {
-        List<StyledFragment> frags = new ArrayList<>(line.fragments());
-        if (!frags.isEmpty()) {
-            StyledFragment first = frags.get(0);
-            String text = first.text();
-            if (text != null && text.startsWith(marker)) {
-                String newText = text.substring(marker.length()).stripLeading();
-                frags.set(0, new StyledFragment(
-                        newText, first.fontName(), first.fontSize(),
-                        first.bold(), first.italic(), first.color(),
-                        first.x(), first.width()));
+    /**
+     * Scan all lines and all fragments for a leading marker glyph.
+     * If found, strip it and mark the paragraph as a bullet list item.
+     * Returns null if no marker is found.
+     */
+    private Paragraph scanAllLinesForMarker(Paragraph para) {
+        for (int li = 0; li < para.lines().size(); li++) {
+            StyledLine line = para.lines().get(li);
+            for (int fi = 0; fi < line.fragments().size(); fi++) {
+                StyledFragment frag = line.fragments().get(fi);
+                String text = frag.text();
+                if (text == null || text.isEmpty()) continue;
+                String trimmed = text.stripLeading();
+                for (String marker : STARTS_WITH_MARKERS) {
+                    if (trimmed.startsWith(marker)) {
+                        String remainder = trimmed.substring(marker.length()).stripLeading();
+                        if (!remainder.isEmpty() || line.fragments().size() > fi + 1) {
+                            return markAsListReplacingLine(para, li, stripMarkerAtIndex(line, fi, marker));
+                        }
+                        // Marker-only fragment: strip it even if nothing else follows
+                        if (remainder.isEmpty()) {
+                            return markAsListReplacingLine(para, li, stripMarkerAtIndex(line, fi, marker));
+                        }
+                    }
+                }
+                String stripped = text.strip();
+                for (String marker : ALL_MARKERS) {
+                    if (stripped.equals(marker) && line.fragments().size() > fi + 1) {
+                        return markAsListReplacingLine(para, li, removeFragmentAtIndex(line, fi));
+                    }
+                }
             }
         }
+        return null;
+    }
+
+    private Paragraph markAsListReplacingLine(Paragraph para, int lineIndex, StyledLine modifiedLine) {
+        List<StyledLine> lines = new ArrayList<>(para.lines());
+        lines.set(lineIndex, modifiedLine);
+        return new Paragraph(lines, para.alignment(), para.leftIndent(),
+                true, false, "", 0);
+    }
+
+    private StyledLine stripMarkerAtIndex(StyledLine line, int index, String marker) {
+        List<StyledFragment> frags = new ArrayList<>(line.fragments());
+        if (index < frags.size()) {
+            StyledFragment frag = frags.get(index);
+            String text = frag.text();
+            if (text != null) {
+                String trimmed = text.stripLeading();
+                if (trimmed.startsWith(marker)) {
+                    String newText = trimmed.substring(marker.length()).stripLeading();
+                    frags.set(index, new StyledFragment(
+                            newText, frag.fontName(), frag.fontSize(),
+                            frag.bold(), frag.italic(), frag.color(),
+                            frag.x(), frag.width()));
+                }
+            }
+        }
+        return new StyledLine(frags, line.startX(), line.endX(), line.y());
+    }
+
+    private StyledLine removeFragmentAtIndex(StyledLine line, int index) {
+        List<StyledFragment> frags = new ArrayList<>(line.fragments());
+        if (index < frags.size()) frags.remove(index);
         return new StyledLine(frags, line.startX(), line.endX(), line.y());
     }
 
