@@ -10,7 +10,10 @@ import com.documenttools.service.pdf.model.TableCell;
 import com.documenttools.service.pdf.model.TableData;
 
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.regex.Pattern;
 
 /**
@@ -99,8 +102,77 @@ public class TableInferrer {
         tableRegions.removeIf(region -> isMarkerColumnRegion(lines, region, columnXs));
 
         // Step 5c: In matchEtalon mode, demote two-column text layouts to body paragraphs
+        List<int[]> demoteRegions = new ArrayList<>();
         if (matchEtalon) {
-            tableRegions.removeIf(region -> shouldDemoteToText(lines, region, columnXs));
+            Iterator<int[]> it = tableRegions.iterator();
+            while (it.hasNext()) {
+                int[] region = it.next();
+                if (shouldDemoteToText(lines, region, columnXs)) {
+                    demoteRegions.add(region);
+                    it.remove();
+                }
+            }
+        }
+        // Merge adjacent demote regions (within 5 lines of each other) to cover gap lines
+        List<int[]> mergedDemote = new ArrayList<>();
+        for (int[] dr : demoteRegions) {
+            if (!mergedDemote.isEmpty()) {
+                int[] prev = mergedDemote.get(mergedDemote.size() - 1);
+                if (dr[0] - prev[1] <= 5) {
+                    prev[1] = dr[1];
+                    continue;
+                }
+            }
+            mergedDemote.add(new int[]{dr[0], dr[1]});
+        }
+        demoteRegions = mergedDemote;
+
+        // Expand demote regions to include adjacent non-table lines with column-aligned fragments
+        boolean[] inTablePreview = new boolean[lines.size()];
+        for (int[] region : tableRegions) {
+            for (int j = region[0]; j <= region[1]; j++) inTablePreview[j] = true;
+        }
+        for (int[] dr : demoteRegions) {
+            // Find the two column Xs for this region
+            float dc1 = 0, dc2 = 0;
+            boolean[] dcUsed = new boolean[columnXs.size()];
+            for (int j = dr[0]; j <= dr[1]; j++) {
+                for (StyledFragment f : lines.get(j).fragments()) {
+                    for (int c = 0; c < columnXs.size(); c++) {
+                        if (Math.abs(f.x() - columnXs.get(c)) <= X_TOLERANCE) { dcUsed[c] = true; break; }
+                    }
+                }
+            }
+            int duc = 0;
+            for (int c = 0; c < columnXs.size(); c++) {
+                if (dcUsed[c]) {
+                    if (duc == 0) dc1 = columnXs.get(c);
+                    else if (duc == 1) dc2 = columnXs.get(c);
+                    duc++;
+                }
+            }
+            if (duc >= 2) {
+                // Expand up
+                int expanded = 0;
+                while (dr[0] > 0 && expanded < 3 && !inTablePreview[dr[0]-1]) {
+                    StyledLine sl = lines.get(dr[0]-1);
+                    boolean near = false;
+                    for (StyledFragment f : sl.fragments()) {
+                        if (Math.abs(f.x() - dc1) <= X_TOLERANCE * 3 || Math.abs(f.x() - dc2) <= X_TOLERANCE * 3) { near = true; break; }
+                    }
+                    if (near) { dr[0]--; expanded++; } else break;
+                }
+                // Expand down
+                expanded = 0;
+                while (dr[1] < lines.size()-1 && expanded < 3 && !inTablePreview[dr[1]+1]) {
+                    StyledLine sl = lines.get(dr[1]+1);
+                    boolean near = false;
+                    for (StyledFragment f : sl.fragments()) {
+                        if (Math.abs(f.x() - dc1) <= X_TOLERANCE * 3 || Math.abs(f.x() - dc2) <= X_TOLERANCE * 3) { near = true; break; }
+                    }
+                    if (near) { dr[1]++; expanded++; } else break;
+                }
+            }
         }
 
         // Step 6: Build content blocks
@@ -109,11 +181,36 @@ public class TableInferrer {
             for (int j = region[0]; j <= region[1]; j++) inTable[j] = true;
         }
 
+        boolean[] inDemote = new boolean[lines.size()];
+        for (int[] region : demoteRegions) {
+            for (int j = region[0]; j <= region[1]; j++) inDemote[j] = true;
+        }
+
+        // Pre-compute demote blocks for each region
+        Map<Integer, List<ContentBlock>> demoteBlocks = new HashMap<>();
+        for (int[] region : demoteRegions) {
+            demoteBlocks.put(region[0], buildDemoteBlocks(lines, region, columnXs, column));
+        }
+
         List<ContentBlock> result = new ArrayList<>();
         List<StyledLine> textBuffer = new ArrayList<>();
         List<StyledLine> tableBuffer = new ArrayList<>();
 
         for (int j = 0; j < lines.size(); j++) {
+            if (inDemote[j]) {
+                if (demoteBlocks.containsKey(j)) {
+                    if (!textBuffer.isEmpty()) {
+                        result.addAll(linesToTextBlocks(textBuffer, column));
+                        textBuffer.clear();
+                    }
+                    if (!tableBuffer.isEmpty()) {
+                        result.add(buildTableBlock(tableBuffer, columnXs));
+                        tableBuffer.clear();
+                    }
+                    result.addAll(demoteBlocks.get(j));
+                }
+                continue;
+            }
             if (inTable[j]) {
                 if (!textBuffer.isEmpty()) {
                     result.addAll(linesToTextBlocks(textBuffer, column));
@@ -433,6 +530,169 @@ public class TableInferrer {
             }
         }
         return row;
+    }
+
+    /**
+     * Build separate paragraph blocks for left and right columns of a demote region.
+     * Splits each line's fragments by boundaryX, merges each column independently.
+     */
+    private List<ContentBlock> buildDemoteBlocks(List<StyledLine> lines, int[] region,
+                                                  List<Float> columnXs, ColumnRegion column) {
+        // Find the two used column Xs in this region
+        boolean[] colUsed = new boolean[columnXs.size()];
+        for (int j = region[0]; j <= region[1]; j++) {
+            for (StyledFragment f : lines.get(j).fragments()) {
+                for (int c = 0; c < columnXs.size(); c++) {
+                    if (Math.abs(f.x() - columnXs.get(c)) <= X_TOLERANCE) {
+                        colUsed[c] = true;
+                        break;
+                    }
+                }
+            }
+        }
+        float firstColX = 0;
+        float secondColX = 0;
+        int usedCount = 0;
+        for (int c = 0; c < columnXs.size(); c++) {
+            if (colUsed[c]) {
+                if (usedCount == 0) firstColX = columnXs.get(c);
+                else if (usedCount == 1) secondColX = columnXs.get(c);
+                usedCount++;
+            }
+        }
+        if (usedCount < 2) {
+            // Fallback: treat as regular text
+            List<StyledLine> regionLines = new ArrayList<>();
+            for (int j = region[0]; j <= region[1]; j++) regionLines.add(lines.get(j));
+            return linesToTextBlocks(regionLines, column);
+        }
+
+        // Compute boundaryX: use midpoint between the two column Xs as fallback
+        float boundaryX = (firstColX + secondColX) / 2.0f;
+
+        // Split each line into left and right StyledLines using the largest gap
+        List<StyledLine> leftLines = new ArrayList<>();
+        List<StyledLine> rightLines = new ArrayList<>();
+        for (int j = region[0]; j <= region[1]; j++) {
+            StyledLine line = lines.get(j);
+            List<StyledFragment> frags = line.fragments();
+            List<StyledFragment> leftFrags = new ArrayList<>();
+            List<StyledFragment> rightFrags = new ArrayList<>();
+
+            // Find the largest inter-fragment gap
+            int splitIdx = -1;
+            float maxGap = 0;
+            for (int k = 1; k < frags.size(); k++) {
+                float prevEnd = frags.get(k - 1).x() + frags.get(k - 1).width();
+                float gap = frags.get(k).x() - prevEnd;
+                if (gap > maxGap) {
+                    maxGap = gap;
+                    splitIdx = k;
+                }
+            }
+
+            if (maxGap >= MIN_COLUMN_GAP && splitIdx > 0) {
+                // Split at the largest gap
+                for (int k = 0; k < splitIdx; k++) leftFrags.add(frags.get(k));
+                for (int k = splitIdx; k < frags.size(); k++) rightFrags.add(frags.get(k));
+            } else {
+                // No column gap found: all fragments belong to one column.
+                // Determine which column by checking if any fragment starts near secondColX.
+                boolean hasRight = false;
+                for (StyledFragment f : frags) {
+                    if (Math.abs(f.x() - secondColX) <= X_TOLERANCE * 3) {
+                        hasRight = true;
+                        break;
+                    }
+                }
+                if (hasRight) {
+                    rightFrags.addAll(frags);
+                } else {
+                    leftFrags.addAll(frags);
+                }
+            }
+            if (!leftFrags.isEmpty()) {
+                float sx = leftFrags.get(0).x();
+                float ex = leftFrags.get(leftFrags.size() - 1).x() + leftFrags.get(leftFrags.size() - 1).width();
+                leftLines.add(new StyledLine(leftFrags, sx, ex, line.y()));
+            }
+            if (!rightFrags.isEmpty()) {
+                float sx = rightFrags.get(0).x();
+                float ex = rightFrags.get(rightFrags.size() - 1).x() + rightFrags.get(rightFrags.size() - 1).width();
+                rightLines.add(new StyledLine(rightFrags, sx, ex, line.y()));
+            }
+        }
+
+        // Create sub-column regions for correct alignment/indent detection
+        float rightEndX = column.x1();
+        for (StyledLine rl : rightLines) {
+            rightEndX = Math.max(rightEndX, rl.endX());
+        }
+        ColumnRegion leftCol = new ColumnRegion(firstColX, boundaryX, column.y0(), column.y1());
+        ColumnRegion rightCol = new ColumnRegion(boundaryX, rightEndX, column.y0(), column.y1());
+
+        // Merge each stream independently
+        ParagraphMerger merger = new ParagraphMerger();
+        List<Paragraph> leftParas = merger.merge(leftLines, leftCol);
+        List<Paragraph> rightParas = merger.merge(rightLines, rightCol);
+
+        // Output: BLOCKS order — group by Y-gap in original lines, within each block L first then R
+        List<ContentBlock> blocks = new ArrayList<>();
+        // Compute average spacing from original region lines
+        float avgSpacing = 14.0f;
+        int spacingCount = 0;
+        float spacingTotal = 0;
+        for (int j = region[0] + 1; j <= region[1]; j++) {
+            float g = lines.get(j).y() - lines.get(j-1).y();
+            if (g > 0 && g < 50) { spacingTotal += g; spacingCount++; }
+        }
+        if (spacingCount > 0) avgSpacing = spacingTotal / spacingCount;
+        float blockGapThreshold = avgSpacing * 1.8f;
+
+        // Compute block boundary Y values from original lines
+        List<Float> blockBoundaries = new ArrayList<>();
+        blockBoundaries.add(lines.get(region[0]).y());
+        for (int j = region[0] + 1; j <= region[1]; j++) {
+            float gap = lines.get(j).y() - lines.get(j-1).y();
+            if (gap > blockGapThreshold) {
+                blockBoundaries.add(lines.get(j).y());
+            }
+        }
+        int numBlocks = blockBoundaries.size();
+
+        // Assign each paragraph to a block
+        int[] leftBlock = new int[leftParas.size()];
+        int[] rightBlock = new int[rightParas.size()];
+        for (int k = 0; k < leftParas.size(); k++) {
+            float y = leftParas.get(k).lines().get(0).y();
+            leftBlock[k] = 0;
+            for (int b = 1; b < numBlocks; b++) {
+                if (y >= blockBoundaries.get(b) - blockGapThreshold * 0.5f) leftBlock[k] = b;
+            }
+        }
+        for (int k = 0; k < rightParas.size(); k++) {
+            float y = rightParas.get(k).lines().get(0).y();
+            rightBlock[k] = 0;
+            for (int b = 1; b < numBlocks; b++) {
+                if (y >= blockBoundaries.get(b) - blockGapThreshold * 0.5f) rightBlock[k] = b;
+            }
+        }
+
+
+        // Output: for each block, left paras first then right paras
+        for (int b = 0; b < numBlocks; b++) {
+            for (int k = 0; k < leftParas.size(); k++) {
+                if (leftBlock[k] == b) {
+                    blocks.add(new ContentBlock.ParagraphBlock(leftParas.get(k)));
+                }
+            }
+            for (int k = 0; k < rightParas.size(); k++) {
+                if (rightBlock[k] == b) {
+                    blocks.add(new ContentBlock.ParagraphBlock(rightParas.get(k)));
+                }
+            }
+        }
+        return blocks;
     }
 
     private List<ContentBlock> linesToTextBlocks(List<StyledLine> lines, ColumnRegion column) {
