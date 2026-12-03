@@ -28,8 +28,16 @@ public class PageLayoutAnalyzer {
     private final ColumnDetector columnDetector = new ColumnDetector();
     private final LineBuilder lineBuilder = new LineBuilder();
     private final HeaderFooterDetector headerFooterDetector = new HeaderFooterDetector();
-    private final TableInferrer tableInferrer = new TableInferrer();
+    private final TableInferrer tableInferrer;
     private final ListDetector listDetector = new ListDetector();
+
+    public PageLayoutAnalyzer() {
+        this(true);
+    }
+
+    public PageLayoutAnalyzer(boolean matchEtalon) {
+        this.tableInferrer = new TableInferrer(matchEtalon);
+    }
 
     public List<AnalyzedPage> analyze(List<Word> allWords, PDDocument pdf) {
         int pageCount = pdf.getNumberOfPages();

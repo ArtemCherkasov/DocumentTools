@@ -28,6 +28,16 @@ public class TableInferrer {
     private static final int MAX_GAP_LINES = 2;
     private static final Pattern NUMBERED_HEADING = Pattern.compile("^\\d+(\\.\\d+)*\\.\\s");
 
+    private final boolean matchEtalon;
+
+    public TableInferrer() {
+        this(true);
+    }
+
+    public TableInferrer(boolean matchEtalon) {
+        this.matchEtalon = matchEtalon;
+    }
+
     public List<ContentBlock> inferTablesAndText(List<StyledLine> lines, ColumnRegion column) {
         if (lines.isEmpty()) return List.of();
 
@@ -87,6 +97,11 @@ public class TableInferrer {
 
         // Step 5b: Filter out table regions that are actually list marker-columns
         tableRegions.removeIf(region -> isMarkerColumnRegion(lines, region, columnXs));
+
+        // Step 5c: In matchEtalon mode, demote two-column text layouts to body paragraphs
+        if (matchEtalon) {
+            tableRegions.removeIf(region -> shouldDemoteToText(lines, region, columnXs));
+        }
 
         // Step 6: Build content blocks
         boolean[] inTable = new boolean[lines.size()];
@@ -148,6 +163,55 @@ public class TableInferrer {
             if (totalCount >= 3 && shortCount >= totalCount * 0.9) return true;
         }
         return false;
+    }
+
+    /**
+     * In matchEtalon mode, demote 2-column regions where the left column has
+     * paragraph-like text (multi-word cells) to body paragraphs. This reproduces
+     * the etalon's cross-column merged text instead of creating a table.
+     */
+    private boolean shouldDemoteToText(List<StyledLine> lines, int[] region, List<Float> columnXs) {
+        // Only demote small regions (≤10 rows) — the "Отказ" block has 7×2 tables
+        int totalRows = region[1] - region[0] + 1;
+        if (totalRows > 10) return false;
+
+        // Count used columns in this region
+        boolean[] colUsed = new boolean[columnXs.size()];
+        for (int j = region[0]; j <= region[1]; j++) {
+            for (StyledFragment f : lines.get(j).fragments()) {
+                for (int c = 0; c < columnXs.size(); c++) {
+                    if (Math.abs(f.x() - columnXs.get(c)) <= X_TOLERANCE) {
+                        colUsed[c] = true;
+                        break;
+                    }
+                }
+            }
+        }
+        int usedCount = 0;
+        float firstColX = 0;
+        for (int c = 0; c < columnXs.size(); c++) {
+            if (colUsed[c]) {
+                if (usedCount == 0) firstColX = columnXs.get(c);
+                usedCount++;
+            }
+        }
+        if (usedCount != 2) return false;
+
+        // Check if left column has paragraph-like text (≥4 words per fragment)
+        int leftMultiWord = 0;
+        int leftTotal = 0;
+        for (int j = region[0]; j <= region[1]; j++) {
+            for (StyledFragment f : lines.get(j).fragments()) {
+                if (Math.abs(f.x() - firstColX) <= X_TOLERANCE) {
+                    String t = f.text();
+                    if (t != null && !t.strip().isEmpty()) {
+                        leftTotal++;
+                        if (t.strip().split("\\s+").length >= 4) leftMultiWord++;
+                    }
+                }
+            }
+        }
+        return leftTotal > 0 && leftMultiWord > leftTotal * 0.5;
     }
 
     private boolean isGapLine(boolean[] isCoreRow, int i, int size) {

@@ -350,12 +350,12 @@ public class DocxAssembler {
             boolean yMatch = fragY >= h.y() - 1 && fragY <= hEndY + 1;
             if (!yMatch) continue;
             // Fragment center must lie inside annotation rect, or intersection
-            // must cover >= 50% of fragment width (prevents false neighbour links)
+            // must cover >= 90% of fragment width (prevents false neighbour links)
             boolean centerInRect = fragCenterX >= h.x() && fragCenterX <= hEndX;
             float intersectStart = Math.max(fragX, h.x());
             float intersectEnd = Math.min(fragEndX, hEndX);
             float intersectWidth = Math.max(0, intersectEnd - intersectStart);
-            boolean areaMatch = intersectWidth >= frag.width() * 0.5f;
+            boolean areaMatch = intersectWidth >= frag.width() * 0.9f;
             if (centerInRect || areaMatch) {
                 return h;
             }
