@@ -343,36 +343,41 @@ public class DocxAssembler {
         if (hyperlinks == null || hyperlinks.isEmpty()) return null;
         float fragX = frag.x();
         float fragEndX = frag.x() + frag.width();
-        float fragCenterX = fragX + frag.width() / 2f;
         for (Hyperlink h : hyperlinks) {
             float hEndX = h.x() + h.width();
             float hEndY = h.y() + h.height();
+            // Y: fragment top must be within annotation Y range (±1pt tolerance)
             boolean yMatch = fragY >= h.y() - 1 && fragY <= hEndY + 1;
             if (!yMatch) continue;
-            // Fragment center must lie inside annotation rect, or intersection
-            // must cover >= 90% of fragment width (prevents false neighbour links)
-            boolean centerInRect = fragCenterX >= h.x() && fragCenterX <= hEndX;
-            float intersectStart = Math.max(fragX, h.x());
-            float intersectEnd = Math.min(fragEndX, hEndX);
-            float intersectWidth = Math.max(0, intersectEnd - intersectStart);
-            boolean areaMatch = intersectWidth >= frag.width() * 0.9f;
-            if (centerInRect || areaMatch) {
+            // X: intersection must cover >=90% of BOTH fragment and annotation widths.
+            // This prevents false matches where a small fragment sits inside a wide
+            // annotation, or a wide fragment contains a small annotation.
+            float xOverlap = Math.max(0, Math.min(fragEndX, hEndX) - Math.max(fragX, h.x()));
+            boolean xMatch = xOverlap >= frag.width() * 0.9f && xOverlap >= h.width() * 0.9f;
+            if (xMatch) {
                 return h;
             }
         }
         return null;
     }
 
+    private String normalizeUri(String uri) {
+        String s = uri.replaceAll("^[a-zA-Z]+://", "");
+        s = s.replaceAll("/+$", "");
+        return s;
+    }
+
     private void createHyperlinkRun(XWPFDocument docx, XWPFParagraph p, String text,
                                      StyledFragment frag, Hyperlink link) {
         try {
-            String relId = relIdCache.get(link.uri());
+            String cacheKey = normalizeUri(link.uri());
+            String relId = relIdCache.get(cacheKey);
             if (relId == null) {
                 relId = docx.getPackagePart().addExternalRelationship(
                         link.uri(),
                         "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink"
                 ).getId();
-                relIdCache.put(link.uri(), relId);
+                relIdCache.put(cacheKey, relId);
             }
 
             CTHyperlink hyperlink = p.getCTP().addNewHyperlink();
