@@ -32,6 +32,8 @@ import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTRPr;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTSectPr;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTText;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.STUnderline;
+import org.openxmlformats.schemas.wordprocessingml.x2006.main.STTblLayoutType;
+import org.openxmlformats.schemas.wordprocessingml.x2006.main.STTblWidth;
 
 import java.io.IOException;
 import java.math.BigInteger;
@@ -179,7 +181,7 @@ public class DocxAssembler {
         }
     }
 
-    private static final String PUNCTUATION_BRACKETS = ".;:?!.,;:()[]\u00AB\u00BB\u2014";
+    private static final String PUNCTUATION_BRACKETS = ".;:?!,()[]\u00AB\u00BB\u2014";
 
     private String lastFragmentText(StyledLine line) {
         if (line.fragments().isEmpty()) return null;
@@ -193,7 +195,7 @@ public class DocxAssembler {
     }
 
     private boolean isPunctuationOrBracket(char c) {
-        return PUNCTUATION_BRACKETS.indexOf(c) >= 0 || Character.isDigit(c);
+        return PUNCTUATION_BRACKETS.indexOf(c) >= 0;
     }
 
     /** Render styled line runs into an existing paragraph (used for header/footer). */
@@ -280,6 +282,7 @@ public class DocxAssembler {
                 String nextFirst = firstFragmentText(line);
                 boolean needsSpace = prevLast != null && !prevLast.isEmpty()
                         && !prevLast.endsWith(" ")
+                        && !prevLast.endsWith("-")
                         && nextFirst != null && !nextFirst.isEmpty()
                         && !isPunctuationOrBracket(nextFirst.charAt(0));
                 if (needsSpace) {
@@ -516,16 +519,30 @@ public class DocxAssembler {
         // Set column widths from TableData
         if (!table.columnWidths().isEmpty()) {
             var ctTbl = tbl.getCTTbl();
+            var tblPr = ctTbl.getTblPr();
+            if (tblPr == null) tblPr = ctTbl.addNewTblPr();
+
+            // Fixed table layout so gridCol widths are respected
+            var tblLayout = tblPr.isSetTblLayout() ? tblPr.getTblLayout() : tblPr.addNewTblLayout();
+            tblLayout.setType(STTblLayoutType.FIXED);
+
             var tblGrid = ctTbl.getTblGrid();
             if (tblGrid == null) tblGrid = ctTbl.addNewTblGrid();
             // Ensure enough gridCol entries
             while (tblGrid.sizeOfGridColArray() < numCols) {
                 tblGrid.addNewGridCol();
             }
+            float totalWidthPt = 0;
             for (int c = 0; c < Math.min(numCols, table.columnWidths().size()); c++) {
                 int widthTwips = (int) (table.columnWidths().get(c) * POINTS_TO_TWIPS);
                 tblGrid.getGridColArray(c).setW(BigInteger.valueOf(widthTwips));
+                totalWidthPt += table.columnWidths().get(c);
             }
+            // Set total table width
+            int totalWidthTwips = (int) (totalWidthPt * POINTS_TO_TWIPS);
+            var tblW = tblPr.isSetTblW() ? tblPr.getTblW() : tblPr.addNewTblW();
+            tblW.setW(BigInteger.valueOf(totalWidthTwips));
+            tblW.setType(STTblWidth.DXA);
         }
 
         for (int r = 0; r < rows.size(); r++) {
@@ -533,21 +550,33 @@ public class DocxAssembler {
             for (int c = 0; c < row.size() && c < numCols; c++) {
                 var cell = row.get(c);
                 XWPFTableCell tc = tbl.getRow(r).getCell(c);
-                tc.setText(cell.text());
+
+                // Set cell width
+                if (c < table.columnWidths().size()) {
+                    int cellWidthTwips = (int) (table.columnWidths().get(c) * POINTS_TO_TWIPS);
+                    var ctTc = tc.getCTTc();
+                    var tcPr = ctTc.getTcPr();
+                    if (tcPr == null) tcPr = ctTc.addNewTcPr();
+                    var tcW = tcPr.isSetTcW() ? tcPr.getTcW() : tcPr.addNewTcW();
+                    tcW.setW(BigInteger.valueOf(cellWidthTwips));
+                    tcW.setType(STTblWidth.DXA);
+                }
 
                 if (!cell.text().isEmpty()) {
+                    tc.setText("");
                     XWPFParagraph cp = tc.getParagraphs().get(0);
-                    XWPFRun run = cp.getRuns().isEmpty() ? cp.createRun() : cp.getRuns().get(0);
-                    var fm = fontMapper.map(cell.fontName());
-                    run.setFontFamily(fm.fontName());
-                    run.setFontSize(Math.round(cell.fontSize()));
-                    if (cell.bold() || fm.forceBold()) run.setBold(true);
-                    if (cell.italic() || fm.forceItalic()) run.setItalic(true);
-                    String color = cell.color();
-                    if (color != null && !color.equals("000000")) {
-                        run.setColor(color);
+                    StyledFragment frag = new StyledFragment(
+                            cell.text(), cell.fontName(), cell.fontSize(),
+                            cell.bold(), cell.italic(), cell.color(),
+                            cell.x(), cell.width());
+                    Hyperlink link = findHyperlink(frag, cell.y(), pageHyperlinks);
+                    if (link != null) {
+                        createHyperlinkRun(docx, cp, cell.text(), frag, link);
+                    } else if (!tryLinkify(docx, cp, cell.text(), frag)) {
+                        addStyledRun(cp, frag, cell.text());
                     }
                 } else {
+                    tc.setText("");
                     // Empty cell: use font/size of first non-empty cell in same column
                     var fallback = findNonEmptyCellInColumn(rows, r, c);
                     if (fallback != null) {

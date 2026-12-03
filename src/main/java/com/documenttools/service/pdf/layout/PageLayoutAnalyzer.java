@@ -8,6 +8,8 @@ import com.documenttools.service.pdf.model.HeaderFooterBand;
 import com.documenttools.service.pdf.model.PageMargins;
 import com.documenttools.service.pdf.model.Paragraph;
 import com.documenttools.service.pdf.model.StyledLine;
+import com.documenttools.service.pdf.model.TableCell;
+import com.documenttools.service.pdf.model.TableData;
 import com.documenttools.service.pdf.model.Word;
 import com.documenttools.service.pdf.layout.ListDetector;
 import org.apache.pdfbox.pdmodel.PDDocument;
@@ -100,6 +102,7 @@ public class PageLayoutAnalyzer {
         List<ColumnRegion> columns = columnDetector.detectColumns(pageWords, contentRegion);
 
         List<ContentBlock> content = new ArrayList<>();
+        List<ColumnRegion> blockColumns = new ArrayList<>();
         for (ColumnRegion col : columns) {
             List<StyledLine> lines = lineBuilder.buildLines(pageWords, col);
             if (lines.isEmpty()) continue;
@@ -120,9 +123,74 @@ public class PageLayoutAnalyzer {
                 int bi = paraIndices.get(pi);
                 processed.set(bi, new ContentBlock.ParagraphBlock(detectedParas.get(pi)));
             }
-            content.addAll(processed);
+            for (ContentBlock cb : processed) {
+                content.add(cb);
+                blockColumns.add(col);
+            }
         }
 
+        // Merge tables split across X-columns at the same Y level
+        // content = mergeCrossColumnTables(content, blockColumns);
+
         return new AnalyzedPage(pageIndex, margins, headerLines, footerLines, content);
+    }
+
+    /**
+     * Merge adjacent TableBlocks from different columns with overlapping Y ranges
+     * and the same row count (tables split by X-cut).
+     */
+    private List<ContentBlock> mergeCrossColumnTables(List<ContentBlock> content,
+                                                        List<ColumnRegion> blockColumns) {
+        if (content.size() < 2) return content;
+
+        List<ContentBlock> result = new ArrayList<>();
+        boolean[] merged = new boolean[content.size()];
+
+        for (int i = 0; i < content.size(); i++) {
+            if (merged[i]) continue;
+
+            if (content.get(i) instanceof ContentBlock.TableBlock tb) {
+                ContentBlock.TableBlock current = tb;
+                ColumnRegion currentCol = blockColumns.get(i);
+                merged[i] = true;
+
+                for (int j = i + 1; j < content.size(); j++) {
+                    if (merged[j]) continue;
+                    if (!(content.get(j) instanceof ContentBlock.TableBlock next)) break;
+
+                    ColumnRegion nextCol = blockColumns.get(j);
+                    if (nextCol == currentCol) break;
+                    if (nextCol.y1() < currentCol.y0() - 5 || nextCol.y0() > currentCol.y1() + 5) break;
+                    if (next.table().rows().size() != current.table().rows().size()) break;
+
+                    current = new ContentBlock.TableBlock(mergeTableData(current.table(), next.table()));
+                    merged[j] = true;
+                }
+                result.add(current);
+            } else {
+                merged[i] = true;
+                result.add(content.get(i));
+            }
+        }
+        return result;
+    }
+
+    /** Merge two tables by concatenating columns per row. */
+    private TableData mergeTableData(TableData a, TableData b) {
+        List<List<TableCell>> mergedRows = new ArrayList<>();
+        for (int r = 0; r < a.rows().size(); r++) {
+            List<TableCell> mergedRow = new ArrayList<>();
+            mergedRow.addAll(a.rows().get(r));
+            if (r < b.rows().size()) {
+                mergedRow.addAll(b.rows().get(r));
+            }
+            mergedRows.add(mergedRow);
+        }
+
+        List<Float> mergedWidths = new ArrayList<>();
+        mergedWidths.addAll(a.columnWidths());
+        mergedWidths.addAll(b.columnWidths());
+
+        return new TableData(mergedRows, mergedWidths);
     }
 }

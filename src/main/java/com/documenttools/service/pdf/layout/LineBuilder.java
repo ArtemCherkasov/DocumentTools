@@ -28,7 +28,8 @@ public class LineBuilder {
         // Filter words to this column
         List<Word> colWords = new ArrayList<>();
         for (Word w : words) {
-            if (w.x() >= column.x0() - 2 && w.x() + w.width() <= column.x1() + 2) {
+            if (w.x() >= column.x0() - 2 && w.x() + w.width() <= column.x1() + 2
+                    && w.y() >= column.y0() - 2 && w.y() + w.height() <= column.y1() + 2) {
                 colWords.add(w);
             }
         }

@@ -39,6 +39,12 @@ public class FontMapper {
         if (name.contains("Webdings")) {
             return new FontMappingResult("Wingdings", false, false);
         }
+        if (name.contains("ZapfDingbats") || name.contains("Zapf_Dingbats")) {
+            return new FontMappingResult("Wingdings", false, false);
+        }
+        if (name.contains("Symbol")) {
+            return new FontMappingResult("Wingdings", false, false);
+        }
         if (name.contains("Courier")) {
             return new FontMappingResult("Courier New", bold, italic);
         }

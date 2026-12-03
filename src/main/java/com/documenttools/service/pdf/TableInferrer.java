@@ -235,6 +235,8 @@ public class TableInferrer {
     private boolean hasTableStructure(StyledLine line) {
         List<StyledFragment> frags = line.fragments();
         if (frags.size() < MIN_TABLE_COLS) return false;
+        // Many fragments indicate a grid row even with small inter-column gaps
+        if (frags.size() >= 5) return true;
         for (int i = 1; i < frags.size(); i++) {
             float prevEnd = frags.get(i - 1).x() + frags.get(i - 1).width();
             float gap = frags.get(i).x() - prevEnd;
@@ -253,17 +255,23 @@ public class TableInferrer {
                 }
             }
         }
-        // Require at least 2 matched AND at least 60% of fragments match columns
-        return matched >= MIN_TABLE_COLS && !line.fragments().isEmpty()
+        if (line.fragments().isEmpty()) return false;
+        return matched >= MIN_TABLE_COLS
                 && matched >= (int) Math.ceil(line.fragments().size() * 0.35);
     }
 
     private List<Float> findColumnBoundaries(List<StyledLine> lines, boolean[] isCoreRow) {
+        return collectBoundaries(lines, isCoreRow, true, MIN_TABLE_ROWS);
+    }
+
+    private List<Float> collectBoundaries(List<StyledLine> lines, boolean[] isCoreRow,
+                                            boolean coreOnly, int minRows) {
         java.util.Map<Integer, List<Float>> binToXs = new java.util.HashMap<>();
         for (int i = 0; i < lines.size(); i++) {
-            // Collect from core rows AND from any line with multiple fragments
-            boolean collect = isCoreRow[i] || lines.get(i).fragments().size() >= MIN_TABLE_COLS;
-            if (!collect) continue;
+            if (coreOnly) {
+                boolean collect = isCoreRow[i] || lines.get(i).fragments().size() >= MIN_TABLE_COLS;
+                if (!collect) continue;
+            }
             for (StyledFragment f : lines.get(i).fragments()) {
                 int bin = Math.round(f.x());
                 binToXs.computeIfAbsent(bin, k -> new ArrayList<>()).add(f.x());
@@ -272,7 +280,7 @@ public class TableInferrer {
 
         List<Float> boundaries = new ArrayList<>();
         for (var entry : binToXs.entrySet()) {
-            if (entry.getValue().size() >= MIN_TABLE_ROWS) {
+            if (entry.getValue().size() >= minRows) {
                 double avgX = entry.getValue().stream().mapToDouble(Float::doubleValue).average().orElse(0);
                 boundaries.add((float) avgX);
             }
@@ -355,10 +363,10 @@ public class TableInferrer {
             if (cellTexts[c] != null) {
                 StyledFragment f = cellFrags[c];
                 row.add(new TableCell(cellTexts[c], f.fontName(), f.fontSize(),
-                        f.bold(), f.italic(), f.color(), f.x(), f.width()));
+                        f.bold(), f.italic(), f.color(), f.x(), f.width(), line.y()));
             } else {
                 row.add(new TableCell("", "Arial", 9, false, false, "000000",
-                        columnXs.get(c), 0));
+                        columnXs.get(c), 0, line.y()));
             }
         }
         return row;
