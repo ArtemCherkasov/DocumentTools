@@ -179,6 +179,23 @@ public class DocxAssembler {
         }
     }
 
+    private static final String PUNCTUATION_BRACKETS = ".;:?!.,;:()[]\u00AB\u00BB\u2014";
+
+    private String lastFragmentText(StyledLine line) {
+        if (line.fragments().isEmpty()) return null;
+        StyledFragment last = line.fragments().get(line.fragments().size() - 1);
+        return last.text();
+    }
+
+    private String firstFragmentText(StyledLine line) {
+        if (line.fragments().isEmpty()) return null;
+        return line.fragments().get(0).text();
+    }
+
+    private boolean isPunctuationOrBracket(char c) {
+        return PUNCTUATION_BRACKETS.indexOf(c) >= 0 || Character.isDigit(c);
+    }
+
     /** Render styled line runs into an existing paragraph (used for header/footer). */
     private void renderLineRuns(XWPFParagraph p, StyledLine line) {
         StyledFragment prevFrag = null;
@@ -256,6 +273,19 @@ public class DocxAssembler {
             if (line.fragments().isEmpty()) continue;
 
             if (li > 0) {
+                // Insert space before break if prev line doesn't end with space
+                // and next line doesn't start with punctuation — prevents "Минюстом8" merges
+                StyledLine prevLine = para.lines().get(li - 1);
+                String prevLast = lastFragmentText(prevLine);
+                String nextFirst = firstFragmentText(line);
+                boolean needsSpace = prevLast != null && !prevLast.isEmpty()
+                        && !prevLast.endsWith(" ")
+                        && nextFirst != null && !nextFirst.isEmpty()
+                        && !isPunctuationOrBracket(nextFirst.charAt(0));
+                if (needsSpace) {
+                    XWPFRun sp = p.createRun();
+                    sp.setText(" ");
+                }
                 XWPFRun br = p.createRun();
                 br.addBreak();
             }
@@ -313,8 +343,9 @@ public class DocxAssembler {
             float hEndX = h.x() + h.width();
             float hEndY = h.y() + h.height();
             boolean xOverlap = fragX < hEndX && fragEndX > h.x();
-            boolean yOverlap = fragY >= h.y() - 2 && fragY <= hEndY + 2;
-            if (xOverlap && yOverlap) {
+            // Require fragment Y to be within the hyperlink's Y range (not just ±2pt of edges)
+            boolean yMatch = fragY >= h.y() - 1 && fragY <= hEndY + 1;
+            if (xOverlap && yMatch) {
                 return h;
             }
         }
