@@ -9,8 +9,8 @@ import org.apache.pdfbox.text.TextPosition;
 import java.util.List;
 
 /**
- * PdfFontUtils — shared font/color/size utility methods extracted from
- * StyledTextExtractor for reuse by WordExtractor and other components.
+ * PdfFontUtils — shared font/color/size utility methods for reuse by
+ * WordExtractor and other components.
  */
 public final class PdfFontUtils {
 

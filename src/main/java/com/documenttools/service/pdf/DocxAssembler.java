@@ -4,6 +4,7 @@ import com.documenttools.service.pdf.model.AnalyzedPage;
 import com.documenttools.service.pdf.model.ContentBlock;
 import com.documenttools.service.pdf.model.ExtractedImage;
 import com.documenttools.service.pdf.model.Hyperlink;
+import com.documenttools.service.pdf.model.PageMargins;
 import com.documenttools.service.pdf.model.Paragraph;
 import com.documenttools.service.pdf.model.StyledFragment;
 import com.documenttools.service.pdf.model.StyledLine;
@@ -12,6 +13,7 @@ import com.documenttools.service.pdf.model.TextAlignment;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.apache.poi.xwpf.model.XWPFHeaderFooterPolicy;
+import org.apache.poi.xwpf.usermodel.BreakType;
 import org.apache.poi.xwpf.usermodel.ParagraphAlignment;
 import org.apache.poi.xwpf.usermodel.XWPFDocument;
 import org.apache.poi.xwpf.usermodel.XWPFParagraph;
@@ -33,14 +35,19 @@ import java.io.IOException;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.regex.Pattern;
 
 /**
  * DocxAssembler — builds a complete XWPFDocument from analyzed pages.
- * Creates sections with header/footer parts, page breaks between pages.
+ * Creates sections with per-section header/footer parts, page breaks between pages.
  */
 public class DocxAssembler {
 
     private static final float POINTS_TO_TWIPS = 20.0f;
+    private static final Pattern URL_PATTERN = Pattern.compile(
+            "(https?://[\\w\\-._~:/?#@!$&'()*+,;=%]+)");
+    private static final Pattern EMAIL_PATTERN = Pattern.compile(
+            "([\\w.\\-]+@[\\w.\\-]+\\.\\w{2,})");
     private final FontMapper fontMapper = new FontMapper();
     private NumberingHelper numberingHelper;
 
@@ -50,7 +57,8 @@ public class DocxAssembler {
         XWPFDocument docx = new XWPFDocument();
         if (pages.isEmpty()) return docx;
 
-        setPageLayout(docx, pdf);
+        // Set up the first section's layout (document-level sectPr)
+        CTSectPr currentSectPr = setPageLayout(docx, pdf, pages.get(0).margins());
         numberingHelper = new NumberingHelper();
 
         // Group pages into sections by header/footer changes
@@ -59,29 +67,47 @@ public class DocxAssembler {
             boolean sectionEnd = (i == pages.size() - 1) ||
                     !sameHeaderFooter(pages.get(i), pages.get(i + 1));
 
-            // Render page content
+            // Render page content with images interleaved by Y position
+            List<ExtractedImage> pageImgs = (pageImages != null && i < pageImages.size())
+                    ? pageImages.get(i) : List.of();
+            // Sort images by Y (top-down)
+            List<ExtractedImage> sortedImgs = new ArrayList<>(pageImgs);
+            sortedImgs.sort((a, b) -> Float.compare(a.y(), b.y()));
+            int imgIdx = 0;
+            List<Hyperlink> pageHyperlinks = filterHyperlinks(hyperlinks, pages.get(i).pageIndex());
+
             for (ContentBlock block : pages.get(i).content()) {
+                float blockY = getBlockY(block);
+                // Render any images with Y < this block's Y
+                while (imgIdx < sortedImgs.size() && sortedImgs.get(imgIdx).y() < blockY) {
+                    addInlineImage(docx, sortedImgs.get(imgIdx), i);
+                    imgIdx++;
+                }
                 if (block instanceof ContentBlock.ParagraphBlock pb) {
-                    renderParagraph(docx, pb.paragraph(), pages.get(i).margins(),
-                            filterHyperlinks(hyperlinks, pages.get(i).pageIndex()));
+                    renderParagraph(docx, pb.paragraph(), pages.get(i).margins(), pageHyperlinks);
                 } else if (block instanceof ContentBlock.TableBlock tb) {
-                    renderTable(docx, tb.table());
+                    renderTable(docx, tb.table(), pageHyperlinks);
                 }
             }
+            // Render remaining images after all content
+            while (imgIdx < sortedImgs.size()) {
+                addInlineImage(docx, sortedImgs.get(imgIdx), i);
+                imgIdx++;
+            }
 
-            // Add images for this page inline after content
-            if (pageImages != null && i < pageImages.size()) {
-                for (ExtractedImage img : pageImages.get(i)) {
-                    addInlineImage(docx, img, i);
-                }
+            // Page break: add only if next page is in the same section (not at section boundary)
+            if (i < pages.size() - 1 && !sectionEnd) {
+                XWPFParagraph brkPara = docx.createParagraph();
+                brkPara.createRun().addBreak(BreakType.PAGE);
             }
 
             if (sectionEnd) {
-                // Create header/footer for this section
-                createHeaderFooter(docx, pages.get(sectionStart));
+                // Create header/footer for this section, bound to currentSectPr
+                createHeaderFooter(docx, pages.get(sectionStart), currentSectPr);
 
                 if (i < pages.size() - 1) {
-                    addSectionBreak(docx, pdf);
+                    // Start a new section with its own sectPr on a dedicated empty paragraph
+                    currentSectPr = addSectionBreak(docx, pdf, pages.get(sectionStart).margins());
                 }
                 sectionStart = i + 1;
             }
@@ -95,17 +121,29 @@ public class DocxAssembler {
                linesText(a.footerLines()).equals(linesText(b.footerLines()));
     }
 
+    /** Raw text comparison (no digit normalization) for section splitting. */
     private String linesText(List<StyledLine> lines) {
         StringBuilder sb = new StringBuilder();
         for (StyledLine line : lines) {
             for (StyledFragment f : line.fragments()) sb.append(f.text());
         }
-        return sb.toString().replaceAll("\\d", "#").trim();
+        return sb.toString().trim();
     }
 
-    private void createHeaderFooter(XWPFDocument docx, AnalyzedPage page) {
+    /** Get the Y coordinate of a content block for image interleaving. */
+    private float getBlockY(ContentBlock block) {
+        if (block instanceof ContentBlock.ParagraphBlock pb) {
+            if (!pb.paragraph().lines().isEmpty()) {
+                return pb.paragraph().lines().get(0).y();
+            }
+        }
+        return Float.MAX_VALUE; // tables and empty blocks render after images
+    }
+
+    /** Create header/footer parts bound to a specific section's sectPr. */
+    private void createHeaderFooter(XWPFDocument docx, AnalyzedPage page, CTSectPr sectPr) {
         try {
-            XWPFHeaderFooterPolicy policy = docx.createHeaderFooterPolicy();
+            XWPFHeaderFooterPolicy policy = new XWPFHeaderFooterPolicy(docx, sectPr);
 
             if (!page.headerLines().isEmpty()) {
                 XWPFParagraph[] headerParas = buildHeaderFooterParas(docx, page.headerLines(), page.margins());
@@ -121,7 +159,7 @@ public class DocxAssembler {
     }
 
     private XWPFParagraph[] buildHeaderFooterParas(XWPFDocument docx, List<StyledLine> lines,
-                                                     com.documenttools.service.pdf.model.PageMargins margins) {
+                                                     PageMargins margins) {
         List<XWPFParagraph> paras = new ArrayList<>();
         for (StyledLine line : lines) {
             if (line.fragments().isEmpty()) continue;
@@ -161,7 +199,7 @@ public class DocxAssembler {
     }
 
     private void renderParagraph(XWPFDocument docx, Paragraph para,
-                                  com.documenttools.service.pdf.model.PageMargins margins,
+                                  PageMargins margins,
                                   List<Hyperlink> pageHyperlinks) {
         if (para.lines().isEmpty()) return;
 
@@ -211,7 +249,7 @@ public class DocxAssembler {
                 Hyperlink link = findHyperlink(frag, line.y(), pageHyperlinks);
                 if (link != null) {
                     createHyperlinkRun(docx, p, text, frag, link);
-                } else {
+                } else if (!tryLinkify(docx, p, text, frag)) {
                     XWPFRun run = p.createRun();
                     run.setText(text);
                     var fm = fontMapper.map(frag.fontName());
@@ -245,9 +283,8 @@ public class DocxAssembler {
         for (Hyperlink h : hyperlinks) {
             float hEndX = h.x() + h.width();
             float hEndY = h.y() + h.height();
-            // Check both X and Y overlap
             boolean xOverlap = fragX < hEndX && fragEndX > h.x();
-            boolean yOverlap = fragY >= h.y() - 5 && fragY <= hEndY + 5;
+            boolean yOverlap = fragY >= h.y() - 2 && fragY <= hEndY + 2;
             if (xOverlap && yOverlap) {
                 return h;
             }
@@ -258,22 +295,18 @@ public class DocxAssembler {
     private void createHyperlinkRun(XWPFDocument docx, XWPFParagraph p, String text,
                                      StyledFragment frag, Hyperlink link) {
         try {
-            // Add external relationship for the URI
             String relId = docx.getPackagePart().addExternalRelationship(
                     link.uri(),
                     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink"
             ).getId();
 
-            // Create CTHyperlink in paragraph
             CTHyperlink hyperlink = p.getCTP().addNewHyperlink();
             hyperlink.setId(relId);
 
-            // Create run inside hyperlink
             CTR ctr = hyperlink.addNewR();
             CTText ctText = ctr.addNewT();
             ctText.setStringValue(text);
 
-            // Set formatting
             CTRPr rPr = ctr.addNewRPr();
             var fm = fontMapper.map(frag.fontName());
             rPr.addNewRFonts().setAscii(fm.fontName());
@@ -286,19 +319,48 @@ public class DocxAssembler {
         }
     }
 
+    /** Try to linkify bare URLs/emails in text. Returns true if a hyperlink was created. */
+    private boolean tryLinkify(XWPFDocument docx, XWPFParagraph p, String text, StyledFragment frag) {
+        String uri = null;
+        String linkText = null;
+        var urlM = URL_PATTERN.matcher(text);
+        if (urlM.find()) {
+            linkText = urlM.group(1);
+            uri = linkText;
+        } else {
+            var emailM = EMAIL_PATTERN.matcher(text);
+            if (emailM.find()) {
+                linkText = emailM.group(1);
+                uri = "mailto:" + linkText;
+            }
+        }
+        if (uri == null) return false;
+        if (!text.strip().equals(linkText)) return false;
+        createHyperlinkRun(docx, p, text, frag, new Hyperlink(-1, 0, 0, 0, 0, uri));
+        return true;
+    }
+
     private static final int PIXEL_TO_EMU = 9525;
+    private static final int PT_TO_EMU = 12700;
 
     private void addInlineImage(XWPFDocument docx, ExtractedImage img, int pageIdx) {
         try {
             XWPFParagraph p = docx.createParagraph();
             p.setAlignment(ParagraphAlignment.CENTER);
             XWPFRun run = p.createRun();
+            int widthEmu, heightEmu;
+            if (img.widthPt() > 0 && img.heightPt() > 0) {
+                widthEmu = (int) (img.widthPt() * PT_TO_EMU);
+                heightEmu = (int) (img.heightPt() * PT_TO_EMU);
+            } else {
+                widthEmu = img.widthPx() * PIXEL_TO_EMU;
+                heightEmu = img.heightPx() * PIXEL_TO_EMU;
+            }
             run.addPicture(
                     new java.io.ByteArrayInputStream(img.pngBytes()),
                     XWPFDocument.PICTURE_TYPE_PNG,
                     "image_" + pageIdx + "_" + System.nanoTime() + ".png",
-                    img.widthPx() * PIXEL_TO_EMU,
-                    img.heightPx() * PIXEL_TO_EMU);
+                    widthEmu, heightEmu);
         } catch (Exception e) {
             // Skip image if embedding fails
         }
@@ -313,7 +375,8 @@ public class DocxAssembler {
         };
     }
 
-    private void renderTable(XWPFDocument docx, TableData table) {
+    private void renderTable(XWPFDocument docx, TableData table,
+                              List<Hyperlink> pageHyperlinks) {
         List<List<com.documenttools.service.pdf.model.TableCell>> rows = table.rows();
         if (rows.isEmpty()) return;
 
@@ -321,6 +384,21 @@ public class DocxAssembler {
         if (numCols == 0) return;
 
         XWPFTable tbl = docx.createTable(rows.size(), numCols);
+
+        // Set column widths from TableData
+        if (!table.columnWidths().isEmpty()) {
+            var ctTbl = tbl.getCTTbl();
+            var tblGrid = ctTbl.getTblGrid();
+            if (tblGrid == null) tblGrid = ctTbl.addNewTblGrid();
+            // Ensure enough gridCol entries
+            while (tblGrid.sizeOfGridColArray() < numCols) {
+                tblGrid.addNewGridCol();
+            }
+            for (int c = 0; c < Math.min(numCols, table.columnWidths().size()); c++) {
+                int widthTwips = (int) (table.columnWidths().get(c) * POINTS_TO_TWIPS);
+                tblGrid.getGridColArray(c).setW(BigInteger.valueOf(widthTwips));
+            }
+        }
 
         for (int r = 0; r < rows.size(); r++) {
             List<com.documenttools.service.pdf.model.TableCell> row = rows.get(r);
@@ -332,52 +410,77 @@ public class DocxAssembler {
                 if (!cell.text().isEmpty()) {
                     XWPFParagraph cp = tc.getParagraphs().get(0);
                     XWPFRun run = cp.getRuns().isEmpty() ? cp.createRun() : cp.getRuns().get(0);
-                    run.setFontFamily(cell.fontName());
+                    var fm = fontMapper.map(cell.fontName());
+                    run.setFontFamily(fm.fontName());
                     run.setFontSize(Math.round(cell.fontSize()));
-                    if (cell.bold()) run.setBold(true);
-                    if (cell.italic()) run.setItalic(true);
+                    if (cell.bold() || fm.forceBold()) run.setBold(true);
+                    if (cell.italic() || fm.forceItalic()) run.setItalic(true);
                     String color = cell.color();
                     if (color != null && !color.equals("000000")) {
                         run.setColor(color);
+                    }
+                } else {
+                    // Empty cell: use font/size of first non-empty cell in same column
+                    var fallback = findNonEmptyCellInColumn(rows, r, c);
+                    if (fallback != null) {
+                        XWPFParagraph cp = tc.getParagraphs().get(0);
+                        XWPFRun run = cp.getRuns().isEmpty() ? cp.createRun() : cp.getRuns().get(0);
+                        var fm = fontMapper.map(fallback.fontName());
+                        run.setFontFamily(fm.fontName());
+                        run.setFontSize(Math.round(fallback.fontSize()));
                     }
                 }
             }
         }
     }
 
-    private void addSectionBreak(XWPFDocument docx, PDDocument pdf) {
-        List<XWPFParagraph> paragraphs = docx.getParagraphs();
-        if (paragraphs.isEmpty()) return;
-
-        XWPFParagraph last = paragraphs.get(paragraphs.size() - 1);
-        CTP ctP = last.getCTP();
-        CTPPr pPr = ctP.isSetPPr() ? ctP.getPPr() : ctP.addNewPPr();
-        CTSectPr sectPr = pPr.isSetSectPr() ? pPr.getSectPr() : pPr.addNewSectPr();
-        fillSectPr(sectPr, pdf);
+    private com.documenttools.service.pdf.model.TableCell findNonEmptyCellInColumn(
+            List<List<com.documenttools.service.pdf.model.TableCell>> rows, int excludeRow, int col) {
+        for (int r = 0; r < rows.size(); r++) {
+            if (r == excludeRow) continue;
+            var row = rows.get(r);
+            if (col < row.size()) {
+                var cell = row.get(col);
+                if (!cell.text().isEmpty()) return cell;
+            }
+        }
+        return null;
     }
 
-    private void setPageLayout(XWPFDocument docx, PDDocument pdf) {
-        if (pdf.getNumberOfPages() == 0) return;
+    /** Create a section break on a dedicated empty paragraph and return its sectPr. */
+    private CTSectPr addSectionBreak(XWPFDocument docx, PDDocument pdf, PageMargins margins) {
+        XWPFParagraph sectPara = docx.createParagraph();
+        CTP ctP = sectPara.getCTP();
+        CTPPr pPr = ctP.addNewPPr();
+        CTSectPr sectPr = pPr.addNewSectPr();
+        fillSectPr(sectPr, pdf, margins);
+        return sectPr;
+    }
+
+    /** Set up the document-level (first section) sectPr and return it. */
+    private CTSectPr setPageLayout(XWPFDocument docx, PDDocument pdf, PageMargins margins) {
+        if (pdf.getNumberOfPages() == 0) return null;
         CTSectPr sectPr = docx.getDocument().getBody().getSectPr();
         if (sectPr == null) {
             sectPr = docx.getDocument().getBody().addNewSectPr();
         }
-        fillSectPr(sectPr, pdf);
+        fillSectPr(sectPr, pdf, margins);
+        return sectPr;
     }
 
-    private void fillSectPr(CTSectPr sectPr, PDDocument pdf) {
+    private void fillSectPr(CTSectPr sectPr, PDDocument pdf, PageMargins margins) {
         PDRectangle mediaBox = pdf.getPage(0).getMediaBox();
         long widthTwips = (long) (mediaBox.getWidth() * POINTS_TO_TWIPS);
         long heightTwips = (long) (mediaBox.getHeight() * POINTS_TO_TWIPS);
 
         CTPageSz pageSize = sectPr.isSetPgSz() ? sectPr.getPgSz() : sectPr.addNewPgSz();
-        pageSize.setW(widthTwips);
-        pageSize.setH(heightTwips);
+        pageSize.setW(BigInteger.valueOf(widthTwips));
+        pageSize.setH(BigInteger.valueOf(heightTwips));
 
-        CTPageMar margins = sectPr.isSetPgMar() ? sectPr.getPgMar() : sectPr.addNewPgMar();
-        margins.setTop(0);
-        margins.setBottom(0);
-        margins.setLeft(0);
-        margins.setRight(0);
+        CTPageMar mar = sectPr.isSetPgMar() ? sectPr.getPgMar() : sectPr.addNewPgMar();
+        mar.setTop(BigInteger.valueOf((long) (margins.top() * POINTS_TO_TWIPS)));
+        mar.setBottom(BigInteger.valueOf((long) (margins.bottom() * POINTS_TO_TWIPS)));
+        mar.setLeft(BigInteger.valueOf((long) (margins.left() * POINTS_TO_TWIPS)));
+        mar.setRight(BigInteger.valueOf((long) (margins.right() * POINTS_TO_TWIPS)));
     }
 }

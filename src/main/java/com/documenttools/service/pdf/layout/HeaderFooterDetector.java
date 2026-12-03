@@ -30,7 +30,6 @@ public class HeaderFooterDetector {
                                           PageMargins margins, float pageHeight) {
         List<HeaderFooterBand> bands = new ArrayList<>();
 
-        // For each page, extract header and footer text
         List<List<StyledLine>> pageHeaders = new ArrayList<>();
         List<List<StyledLine>> pageFooters = new ArrayList<>();
 
@@ -39,32 +38,38 @@ public class HeaderFooterDetector {
             List<Word> pageWords = allWords.stream()
                     .filter(w -> w.pageIndex() == pi)
                     .toList();
-
-            // Header strip: top of page (Y 0 to HEADER_STRIP_HEIGHT in top-down coords)
-            List<Word> headerWords = pageWords.stream()
-                    .filter(w -> w.y() < HEADER_STRIP_HEIGHT)
-                    .toList();
-            ColumnRegion headerRegion = new ColumnRegion(margins.left(), margins.right(), 0, HEADER_STRIP_HEIGHT);
-            pageHeaders.add(lineBuilder.buildLines(headerWords, headerRegion));
-
-            // Footer strip: bottom of page
-            float footerStart = pageHeight - FOOTER_STRIP_HEIGHT;
-            List<Word> footerWords = pageWords.stream()
-                    .filter(w -> w.y() > footerStart)
-                    .toList();
-            ColumnRegion footerRegion = new ColumnRegion(margins.left(), margins.right(), footerStart, pageHeight);
-            pageFooters.add(lineBuilder.buildLines(footerWords, footerRegion));
+            pageHeaders.add(extractHeaderStrip(pageWords, margins));
+            pageFooters.add(extractFooterStrip(pageWords, margins, pageHeight));
         }
 
-        // Group pages by similar header text
         bands.addAll(groupBands(pageHeaders, pageCount, true));
         bands.addAll(groupBands(pageFooters, pageCount, false));
 
         return bands;
     }
 
+    /** Extract header strip lines from a page's words. */
+    public List<StyledLine> extractHeaderStrip(List<Word> pageWords, PageMargins margins) {
+        List<Word> headerWords = pageWords.stream()
+                .filter(w -> w.y() < HEADER_STRIP_HEIGHT)
+                .toList();
+        ColumnRegion headerRegion = new ColumnRegion(margins.left(), margins.right(), 0, HEADER_STRIP_HEIGHT);
+        return lineBuilder.buildLines(headerWords, headerRegion);
+    }
+
+    /** Extract footer strip lines from a page's words. */
+    public List<StyledLine> extractFooterStrip(List<Word> pageWords, PageMargins margins, float pageHeight) {
+        float footerStart = pageHeight - FOOTER_STRIP_HEIGHT;
+        List<Word> footerWords = pageWords.stream()
+                .filter(w -> w.y() > footerStart)
+                .toList();
+        ColumnRegion footerRegion = new ColumnRegion(margins.left(), margins.right(), footerStart, pageHeight);
+        return lineBuilder.buildLines(footerWords, footerRegion);
+    }
+
     /**
      * Group consecutive pages with similar text into bands.
+     * Uses rolling comparison (each page compared with previous) + containment check.
      */
     private List<HeaderFooterBand> groupBands(List<List<StyledLine>> pageStrips,
                                                int pageCount, boolean isHeader) {
@@ -75,13 +80,12 @@ public class HeaderFooterDetector {
         for (int i = 1; i <= pageCount; i++) {
             boolean similar = false;
             if (i < pageCount) {
-                similar = isTextSimilar(pageStrips.get(startPage), pageStrips.get(i));
+                // Rolling comparison: compare with previous page, not first page of group
+                similar = isTextSimilar(pageStrips.get(i - 1), pageStrips.get(i));
             }
 
             if (!similar || i == pageCount) {
-                // End of a group
-                if (i - startPage >= 2 && !pageStrips.get(startPage).isEmpty()) {
-                    // Only create a band if it repeats on >= 2 pages
+                if (i - startPage >= 1 && !isEmptyStrip(pageStrips, startPage, i - 1)) {
                     bands.add(new HeaderFooterBand(startPage, i - 1, isHeader,
                             pageStrips.get(startPage)));
                 }
@@ -91,9 +95,17 @@ public class HeaderFooterDetector {
         return bands;
     }
 
+    private boolean isEmptyStrip(List<List<StyledLine>> pageStrips, int start, int end) {
+        for (int i = start; i <= end && i < pageStrips.size(); i++) {
+            if (!pageStrips.get(i).isEmpty()) return false;
+        }
+        return true;
+    }
+
     /**
      * Compare two lists of styled lines for text similarity.
      * Allows differences in numbers (page numbers, dates).
+     * Uses containment check: if A's text is contained in B's (or vice versa), they're similar.
      */
     private boolean isTextSimilar(List<StyledLine> a, List<StyledLine> b) {
         if (a.isEmpty() && b.isEmpty()) return true;
@@ -105,7 +117,9 @@ public class HeaderFooterDetector {
         if (textA.isEmpty() && textB.isEmpty()) return true;
         if (textA.isEmpty() || textB.isEmpty()) return false;
 
-        // Simple similarity: character-level LCS ratio
+        // Containment check: if one is a substring of the other, they're similar
+        if (textA.contains(textB) || textB.contains(textA)) return true;
+
         double sim = stringSimilarity(textA, textB);
         return sim >= TEXT_SIMILARITY_THRESHOLD;
     }
@@ -117,7 +131,6 @@ public class HeaderFooterDetector {
                 sb.append(f.text());
             }
         }
-        // Replace digits with # to normalize page numbers
         return sb.toString().replaceAll("\\d", "#").trim();
     }
 
@@ -151,12 +164,28 @@ public class HeaderFooterDetector {
 
     /**
      * Check if a word falls within any header/footer band's Y range.
+     * Uses the band's actual line Y coordinates instead of a fixed strip height
+     * to avoid excluding body content near the top/bottom of the page.
      */
     public static boolean isInBand(Word word, List<HeaderFooterBand> bands, float pageHeight) {
         for (HeaderFooterBand band : bands) {
             if (word.pageIndex() < band.startPage() || word.pageIndex() > band.endPage()) continue;
-            if (band.isHeader() && word.y() < HEADER_STRIP_HEIGHT) return true;
-            if (!band.isHeader() && word.y() > pageHeight - FOOTER_STRIP_HEIGHT) return true;
+            if (band.lines().isEmpty()) continue;
+            if (band.isHeader()) {
+                // Exclude words at or below the header's bottom edge (max Y of header lines + tolerance)
+                float maxHeaderY = 0;
+                for (StyledLine line : band.lines()) {
+                    if (line.y() > maxHeaderY) maxHeaderY = line.y();
+                }
+                if (word.y() < maxHeaderY + 5) return true;
+            } else {
+                // Exclude words at or above the footer's top edge (min Y of footer lines - tolerance)
+                float minFooterY = pageHeight;
+                for (StyledLine line : band.lines()) {
+                    if (line.y() < minFooterY) minFooterY = line.y();
+                }
+                if (word.y() > minFooterY - 5) return true;
+            }
         }
         return false;
     }

@@ -11,6 +11,7 @@ import com.documenttools.service.pdf.model.TableData;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.regex.Pattern;
 
 /**
  * TableInferrer — stream-mode table inference (Tabula-style without lattice).
@@ -22,9 +23,10 @@ public class TableInferrer {
     private static final float X_TOLERANCE = 5.0f;
     private static final int MIN_TABLE_ROWS = 5;
     private static final int MIN_TABLE_COLS = 2;
-    private static final float MIN_COLUMN_GAP = 35.0f;
+    private static final float MIN_COLUMN_GAP = 20.0f;
     private static final float LINE_GAP_FACTOR = 1.5f;
     private static final int MAX_GAP_LINES = 2;
+    private static final Pattern NUMBERED_HEADING = Pattern.compile("^\\d+(\\.\\d+)*\\.\\s");
 
     public List<ContentBlock> inferTablesAndText(List<StyledLine> lines, ColumnRegion column) {
         if (lines.isEmpty()) return List.of();
@@ -44,6 +46,10 @@ public class TableInferrer {
         // Step 3: Re-classify core rows using column boundaries
         for (int i = 0; i < lines.size(); i++) {
             isCoreRow[i] = isCoreRow[i] && matchesColumns(lines.get(i), columnXs);
+            // Numbered-heading guard: if first fragment starts with N. and next line is not column-aligned, not a table row
+            if (isCoreRow[i] && isNumberedHeading(lines, i, columnXs)) {
+                isCoreRow[i] = false;
+            }
         }
 
         // Step 4: Group core rows into table regions, then expand
@@ -79,6 +85,9 @@ public class TableInferrer {
             region[1] = expandDown(lines, region[1], columnXs, lines.size());
         }
 
+        // Step 5b: Filter out table regions that are actually list marker-columns
+        tableRegions.removeIf(region -> isMarkerColumnRegion(lines, region, columnXs));
+
         // Step 6: Build content blocks
         boolean[] inTable = new boolean[lines.size()];
         for (int[] region : tableRegions) {
@@ -108,6 +117,37 @@ public class TableInferrer {
         if (!textBuffer.isEmpty()) result.addAll(linesToTextBlocks(textBuffer, column));
 
         return result;
+    }
+
+    private boolean isNumberedHeading(List<StyledLine> lines, int i, List<Float> columnXs) {
+        StyledLine line = lines.get(i);
+        if (line.fragments().isEmpty()) return false;
+        String firstText = line.fragments().get(0).text();
+        if (firstText == null || !NUMBERED_HEADING.matcher(firstText).find()) return false;
+        // Check if next line is NOT column-aligned
+        if (i + 1 < lines.size()) {
+            return !matchesColumns(lines.get(i + 1), columnXs);
+        }
+        return false;
+    }
+
+    private boolean isMarkerColumnRegion(List<StyledLine> lines, int[] region, List<Float> columnXs) {
+        // Check if any column has >=90% short glyph fragments (markers, not table data)
+        for (float colX : columnXs) {
+            int shortCount = 0;
+            int totalCount = 0;
+            for (int j = region[0]; j <= region[1]; j++) {
+                for (StyledFragment f : lines.get(j).fragments()) {
+                    if (Math.abs(f.x() - colX) <= X_TOLERANCE) {
+                        totalCount++;
+                        String t = f.text();
+                        if (t != null && t.strip().length() <= 3) shortCount++;
+                    }
+                }
+            }
+            if (totalCount >= 3 && shortCount >= totalCount * 0.9) return true;
+        }
+        return false;
     }
 
     private boolean isGapLine(boolean[] isCoreRow, int i, int size) {
@@ -213,13 +253,17 @@ public class TableInferrer {
                 }
             }
         }
-        return matched >= MIN_TABLE_COLS;
+        // Require at least 2 matched AND at least 60% of fragments match columns
+        return matched >= MIN_TABLE_COLS && !line.fragments().isEmpty()
+                && matched >= (int) Math.ceil(line.fragments().size() * 0.35);
     }
 
     private List<Float> findColumnBoundaries(List<StyledLine> lines, boolean[] isCoreRow) {
         java.util.Map<Integer, List<Float>> binToXs = new java.util.HashMap<>();
         for (int i = 0; i < lines.size(); i++) {
-            if (!isCoreRow[i]) continue;
+            // Collect from core rows AND from any line with multiple fragments
+            boolean collect = isCoreRow[i] || lines.get(i).fragments().size() >= MIN_TABLE_COLS;
+            if (!collect) continue;
             for (StyledFragment f : lines.get(i).fragments()) {
                 int bin = Math.round(f.x());
                 binToXs.computeIfAbsent(bin, k -> new ArrayList<>()).add(f.x());

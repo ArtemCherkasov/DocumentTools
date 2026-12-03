@@ -4,6 +4,7 @@ import org.apache.poi.xwpf.usermodel.XWPFDocument;
 import org.apache.poi.xwpf.usermodel.XWPFNumbering;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTAbstractNum;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTDecimalNumber;
+import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTInd;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTLvl;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTLevelText;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTNumFmt;
@@ -13,23 +14,19 @@ import java.math.BigInteger;
 
 /**
  * NumberingHelper — creates numbering definitions in DOCX for bullet and
- * numbered lists. Returns numId values to assign to list item paragraphs.
+ * numbered lists. Each call creates a fresh abstractNum/num so list groups
+ * are numbered independently (not as one continuous list).
  */
 public class NumberingHelper {
 
-    private BigInteger bulletNumId = null;
-    private BigInteger numberedNumId = null;
+    private int nextAbstractNumId = 0;
 
     public BigInteger getBulletNumId(XWPFDocument docx) {
-        if (bulletNumId != null) return bulletNumId;
-        bulletNumId = createNumbering(docx, true);
-        return bulletNumId;
+        return createNumbering(docx, true);
     }
 
     public BigInteger getNumberedNumId(XWPFDocument docx) {
-        if (numberedNumId != null) return numberedNumId;
-        numberedNumId = createNumbering(docx, false);
-        return numberedNumId;
+        return createNumbering(docx, false);
     }
 
     private BigInteger createNumbering(XWPFDocument docx, boolean isBullet) {
@@ -38,7 +35,7 @@ public class NumberingHelper {
             if (numbering == null) return BigInteger.ZERO;
 
             CTAbstractNum abstractNum = CTAbstractNum.Factory.newInstance();
-            abstractNum.setAbstractNumId(isBullet ? BigInteger.ZERO : BigInteger.ONE);
+            abstractNum.setAbstractNumId(BigInteger.valueOf(nextAbstractNumId++));
 
             CTLvl lvl = abstractNum.addNewLvl();
             lvl.setIlvl(BigInteger.ZERO);
@@ -54,6 +51,12 @@ public class NumberingHelper {
             CTLevelText lvlText = CTLevelText.Factory.newInstance();
             lvlText.setVal(isBullet ? "•" : "%1.");
             lvl.setLvlText(lvlText);
+
+            // Set indentation matching etalon: left=470, hanging=399
+            var pPr = lvl.addNewPPr();
+            CTInd ind = pPr.addNewInd();
+            ind.setLeft(BigInteger.valueOf(470));
+            ind.setHanging(BigInteger.valueOf(399));
 
             var xwpfAbstractNum = new org.apache.poi.xwpf.usermodel.XWPFAbstractNum(abstractNum);
             var abstractNumId = numbering.addAbstractNum(xwpfAbstractNum);

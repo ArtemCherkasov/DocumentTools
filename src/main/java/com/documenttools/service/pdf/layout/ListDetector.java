@@ -6,6 +6,7 @@ import com.documenttools.service.pdf.model.StyledLine;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -17,14 +18,37 @@ public class ListDetector {
     private static final Pattern NUMBERED_PATTERN = Pattern.compile("^\\d+(\\.\\d+)*\\.?\\s");
 
     public List<Paragraph> detectLists(List<Paragraph> paragraphs) {
+        // First pass: identify which paragraphs match the numbered pattern
+        boolean[] isNumberedCandidate = new boolean[paragraphs.size()];
+        for (int i = 0; i < paragraphs.size(); i++) {
+            isNumberedCandidate[i] = matchesNumberedPattern(paragraphs.get(i));
+        }
+
+        // Second pass: only mark as numbered if >= 2 consecutive candidates
         List<Paragraph> result = new ArrayList<>();
-        for (Paragraph para : paragraphs) {
-            result.add(detectList(para));
+        for (int i = 0; i < paragraphs.size(); i++) {
+            Paragraph para = paragraphs.get(i);
+            if (isNumberedCandidate[i]) {
+                boolean hasConsecutive = (i > 0 && isNumberedCandidate[i - 1]) ||
+                                         (i < paragraphs.size() - 1 && isNumberedCandidate[i + 1]);
+                result.add(detectList(para, hasConsecutive));
+            } else {
+                result.add(detectList(para, false));
+            }
         }
         return result;
     }
 
-    private Paragraph detectList(Paragraph para) {
+    private boolean matchesNumberedPattern(Paragraph para) {
+        if (para.lines().isEmpty()) return false;
+        StyledLine firstLine = para.lines().get(0);
+        if (firstLine.fragments().isEmpty()) return false;
+        String firstText = firstLine.fragments().get(0).text();
+        if (firstText == null || firstText.isEmpty()) return false;
+        return NUMBERED_PATTERN.matcher(firstText).find();
+    }
+
+    private Paragraph detectList(Paragraph para, boolean allowNumbered) {
         if (para.lines().isEmpty()) return para;
 
         StyledLine firstLine = para.lines().get(0);
@@ -38,14 +62,23 @@ public class ListDetector {
             return markAsList(para, true, false, stripMarker(firstLine, "•"));
         }
 
+        // Check for filled square bullet "■"
+        if (firstText.startsWith("\u25A0")) {
+            return markAsList(para, true, false, stripMarker(firstLine, "\u25A0"));
+        }
+
         // Check for Webdings "<" glyph (bullet)
-        if (firstText.startsWith("<") && firstText.length() > 1) {
+        if (firstText.startsWith("<")) {
             return markAsList(para, true, false, stripMarker(firstLine, "<"));
         }
 
-        // Check for numbered list "N." or "N.N."
-        if (NUMBERED_PATTERN.matcher(firstText).find()) {
-            return markAsList(para, false, true, para.lines());
+        // Check for numbered list "N." or "N.N." — strip prefix to avoid duplication
+        if (allowNumbered) {
+            Matcher m = NUMBERED_PATTERN.matcher(firstText);
+            if (m.find()) {
+                String matched = m.group().strip();
+                return markAsList(para, false, true, stripMarker(firstLine, matched));
+            }
         }
 
         return para;
@@ -65,12 +98,6 @@ public class ListDetector {
             }
         }
         return new StyledLine(frags, line.startX(), line.endX(), line.y());
-    }
-
-    private Paragraph markAsList(Paragraph para, boolean isBullet, boolean isNumbered,
-                                  List<StyledLine> lines) {
-        return new Paragraph(lines, para.alignment(), para.leftIndent(),
-                isBullet || isNumbered, isNumbered);
     }
 
     private Paragraph markAsList(Paragraph para, boolean isBullet, boolean isNumbered,

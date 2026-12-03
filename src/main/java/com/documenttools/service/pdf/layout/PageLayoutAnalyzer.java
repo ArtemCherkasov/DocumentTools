@@ -59,14 +59,20 @@ public class PageLayoutAnalyzer {
                 }
             }
 
+            // Re-extract each page's own header/footer strip lines (not the band representative's)
+            boolean hasHeaderBand = false;
+            boolean hasFooterBand = false;
             for (HeaderFooterBand band : bands) {
                 if (i >= band.startPage() && i <= band.endPage()) {
-                    if (band.isHeader()) {
-                        headerLines = band.lines();
-                    } else {
-                        footerLines = band.lines();
-                    }
+                    if (band.isHeader()) hasHeaderBand = true;
+                    else hasFooterBand = true;
                 }
+            }
+            if (hasHeaderBand) {
+                headerLines = headerFooterDetector.extractHeaderStrip(pageWords, margins);
+            }
+            if (hasFooterBand) {
+                footerLines = headerFooterDetector.extractFooterStrip(pageWords, margins, pageHeight);
             }
 
             AnalyzedPage page = analyzePage(i, contentWords, margins, pageWidth, pageHeight,
@@ -95,17 +101,20 @@ public class PageLayoutAnalyzer {
             if (lines.isEmpty()) continue;
 
             List<ContentBlock> blocks = tableInferrer.inferTablesAndText(lines, col);
-            // Detect lists in paragraph blocks
-            List<ContentBlock> processed = new ArrayList<>();
-            for (ContentBlock block : blocks) {
-                if (block instanceof ContentBlock.ParagraphBlock pb) {
-                    List<Paragraph> detected = listDetector.detectLists(List.of(pb.paragraph()));
-                    for (Paragraph p : detected) {
-                        processed.add(new ContentBlock.ParagraphBlock(p));
-                    }
-                } else {
-                    processed.add(block);
+            // Detect lists in batch (all paragraphs together for consecutive-numbered guard)
+            List<Paragraph> allParas = new ArrayList<>();
+            List<Integer> paraIndices = new ArrayList<>();
+            for (int bi = 0; bi < blocks.size(); bi++) {
+                if (blocks.get(bi) instanceof ContentBlock.ParagraphBlock pb) {
+                    allParas.add(pb.paragraph());
+                    paraIndices.add(bi);
                 }
+            }
+            List<Paragraph> detectedParas = listDetector.detectLists(allParas);
+            List<ContentBlock> processed = new ArrayList<>(blocks);
+            for (int pi = 0; pi < paraIndices.size(); pi++) {
+                int bi = paraIndices.get(pi);
+                processed.set(bi, new ContentBlock.ParagraphBlock(detectedParas.get(pi)));
             }
             content.addAll(processed);
         }

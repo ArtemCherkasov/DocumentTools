@@ -28,8 +28,8 @@ public class WordExtractor extends PDFTextStripper {
     }
 
     /**
-     * Extract words from all pages. Y is converted to top-down
-     * (y = pageHeight - YDirAdj) for intuitive layout analysis.
+     * Extract words from all pages. Y is top-down
+     * (YDirAdj in PDFBox 3.x, origin at top-left) for intuitive layout analysis.
      */
     public List<Word> extractAllWords(PDDocument pdf) throws IOException {
         allWords.clear();
@@ -116,7 +116,7 @@ public class WordExtractor extends PDFTextStripper {
                                 boolean bold, boolean italic, String color,
                                 float x, float yDirAdj, float width, float height) {
         if (text.length() == 0 || fontName == null) return;
-        float yTopDown = currentPageHeight - yDirAdj;
+        float yTopDown = yDirAdj;
         allWords.add(new Word(
                 currentPageIndex, x, yTopDown, width, height,
                 text.toString(), fontName, fontSize, bold, italic, color
