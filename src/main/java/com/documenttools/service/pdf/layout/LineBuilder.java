@@ -96,7 +96,7 @@ public class LineBuilder {
                         prev.color().equals(w.color());
                 if (sameStyle && gap >= -1f && gap <= 3f) {
                     String mergedText = prev.text();
-                    if (gap > 0.5f) mergedText += " ";
+                    if (gap > 0.0f) mergedText += " ";
                     mergedText += w.text();
                     float mergedWidth = (w.x() + w.width()) - prev.x();
                     fragments.set(fragments.size() - 1, new StyledFragment(

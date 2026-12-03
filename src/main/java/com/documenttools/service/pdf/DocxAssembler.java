@@ -55,6 +55,8 @@ public class DocxAssembler {
     private final FontMapper fontMapper = new FontMapper();
     private final Map<String, String> relIdCache = new HashMap<>();
     private NumberingHelper numberingHelper;
+    private int currentGroupNum = 0;
+    private String currentGroupPrefix = null;
 
     public XWPFDocument assemble(List<AnalyzedPage> pages, PDDocument pdf,
                                   List<Hyperlink> hyperlinks,
@@ -219,11 +221,27 @@ public class DocxAssembler {
 
         if (para.isListItem()) {
             try {
-                BigInteger numId = para.isNumbered()
-                        ? numberingHelper.getNumberedNumId(docx, para.numberPrefix(), para.numberStart())
-                        : numberingHelper.getBulletNumId(docx);
-                p.setNumID(numId);
+                if (para.isNumbered()) {
+                    // Track numbering groups: new group when prefix changes
+                    if (!para.numberPrefix().equals(currentGroupPrefix)) {
+                        currentGroupNum++;
+                        currentGroupPrefix = para.numberPrefix();
+                    }
+                    var ref = numberingHelper.getNumberedNumId(docx, para.numberPrefix(), para.numberStart(), currentGroupNum);
+                    p.setNumID(ref.numId());
+                    // Set ilvl for multi-level numbering
+                    if (ref.ilvl() > 0) {
+                        var numPr = p.getCTP().getPPr().getNumPr();
+                        numPr.addNewIlvl().setVal(BigInteger.valueOf(ref.ilvl()));
+                    }
+                } else {
+                    BigInteger numId = numberingHelper.getBulletNumId(docx);
+                    p.setNumID(numId);
+                    currentGroupPrefix = null;
+                }
             } catch (Exception ignored) {}
+        } else {
+            currentGroupPrefix = null;
         }
 
         StyledLine firstLine = para.lines().get(0);
@@ -334,28 +352,89 @@ public class DocxAssembler {
         }
     }
 
-    /** Try to linkify bare URLs/emails in text. Returns true if a hyperlink was created. */
+    /** Try to linkify URLs/emails anywhere in text (substring-linkify).
+     *  Splits fragment into [before] + [hyperlink] + [after] runs.
+     *  Returns true if any hyperlink was created. */
     private boolean tryLinkify(XWPFDocument docx, XWPFParagraph p, String text, StyledFragment frag) {
-        String uri = null;
-        String linkText = null;
+        // Search for URL or email anywhere in text
         var urlM = URL_PATTERN.matcher(text);
+        var emailM = EMAIL_PATTERN.matcher(text);
+
+        int urlStart = -1, urlEnd = -1;
+        String urlMatch = null;
         if (urlM.find()) {
-            linkText = urlM.group(1);
-            // Strip trailing punctuation
-            linkText = linkText.replaceAll("[.,;:)\"]+$", "");
-            uri = linkText.startsWith("www.") ? "https://" + linkText : linkText;
+            urlStart = urlM.start(1);
+            urlEnd = urlM.end(1);
+            urlMatch = urlM.group(1);
+        }
+        int emailStart = -1, emailEnd = -1;
+        String emailMatch = null;
+        if (emailM.find()) {
+            emailStart = emailM.start(1);
+            emailEnd = emailM.end(1);
+            emailMatch = emailM.group(1);
+        }
+
+        // Pick the earliest match
+        int matchStart = -1, matchEnd = -1;
+        String matchText = null, uri = null;
+        if (urlStart >= 0 && (emailStart < 0 || urlStart <= emailStart)) {
+            matchStart = urlStart;
+            matchEnd = urlEnd;
+            matchText = urlMatch;
+        } else if (emailStart >= 0) {
+            matchStart = emailStart;
+            matchEnd = emailEnd;
+            matchText = emailMatch;
+        }
+        if (matchText == null) return false;
+
+        // Strip trailing punctuation and numeric segments like ".15.2."
+        matchText = matchText.replaceAll("[.,;:)\"]+$", "");
+        matchText = matchText.replaceAll("\\.\\d+$", "");
+        if (matchText.isEmpty()) return false;
+
+        // Build URI
+        if (matchText.contains("@")) {
+            uri = "mailto:" + matchText;
+        } else if (matchText.startsWith("www.")) {
+            uri = "https://" + matchText;
         } else {
-            var emailM = EMAIL_PATTERN.matcher(text);
-            if (emailM.find()) {
-                linkText = emailM.group(1);
-                linkText = linkText.replaceAll("[.,;:)\"]+$", "");
-                uri = "mailto:" + linkText;
+            uri = matchText;
+        }
+
+        // Split text into before / match / after
+        String before = text.substring(0, matchStart);
+        String after = text.substring(matchEnd);
+
+        // Render before-text as plain run
+        if (!before.isEmpty()) {
+            addStyledRun(p, frag, before);
+        }
+        // Render hyperlink
+        createHyperlinkRun(docx, p, matchText, frag, new Hyperlink(-1, 0, 0, 0, 0, uri));
+        // Render after-text (recursively linkify)
+        if (!after.isEmpty()) {
+            if (!tryLinkify(docx, p, after, frag)) {
+                addStyledRun(p, frag, after);
             }
         }
-        if (uri == null) return false;
-        if (!text.strip().equals(linkText)) return false;
-        createHyperlinkRun(docx, p, text, frag, new Hyperlink(-1, 0, 0, 0, 0, uri));
         return true;
+    }
+
+    /** Add a styled run with fragment formatting. */
+    private void addStyledRun(XWPFParagraph p, StyledFragment frag, String text) {
+        XWPFRun run = p.createRun();
+        run.setText(text);
+        var fm = fontMapper.map(frag.fontName());
+        run.setFontFamily(fm.fontName());
+        run.setFontSize(Math.round(frag.fontSize()));
+        if (frag.bold() || fm.forceBold()) run.setBold(true);
+        if (frag.italic() || fm.forceItalic()) run.setItalic(true);
+        String color = frag.color();
+        if (color != null && !color.equals("000000")) {
+            run.setColor(color);
+        }
     }
 
     private static final int PIXEL_TO_EMU = 9525;

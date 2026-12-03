@@ -52,14 +52,7 @@ public class PageLayoutAnalyzer {
             List<StyledLine> headerLines = Collections.emptyList();
             List<StyledLine> footerLines = Collections.emptyList();
 
-            List<Word> contentWords = new ArrayList<>();
-            for (Word w : pageWords) {
-                if (!HeaderFooterDetector.isInBand(w, bands, pageHeight)) {
-                    contentWords.add(w);
-                }
-            }
-
-            // Re-extract each page's own header/footer strip lines (not the band representative's)
+            // Determine if this page has header/footer bands
             boolean hasHeaderBand = false;
             boolean hasFooterBand = false;
             for (HeaderFooterBand band : bands) {
@@ -68,11 +61,22 @@ public class PageLayoutAnalyzer {
                     else hasFooterBand = true;
                 }
             }
+
+            // Extract per-page header/footer strips
             if (hasHeaderBand) {
                 headerLines = headerFooterDetector.extractHeaderStrip(pageWords, margins);
             }
             if (hasFooterBand) {
                 footerLines = headerFooterDetector.extractFooterStrip(pageWords, margins, pageHeight);
+            }
+
+            // Exclude words in per-page strips from content (not band-level isInBand)
+            List<Word> contentWords = new ArrayList<>(pageWords);
+            if (hasHeaderBand) {
+                contentWords.removeIf(w -> w.y() < 21.5f);
+            }
+            if (hasFooterBand) {
+                contentWords.removeIf(w -> w.y() > pageHeight - 19.0f);
             }
 
             AnalyzedPage page = analyzePage(i, contentWords, margins, pageWidth, pageHeight,

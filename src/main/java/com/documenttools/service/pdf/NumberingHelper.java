@@ -20,9 +20,11 @@ import java.util.Map;
  */
 public class NumberingHelper {
 
+    public record NumRef(BigInteger numId, int ilvl) {}
+
     private int nextAbstractNumId = 0;
     private BigInteger bulletNumId = null;
-    private final Map<String, BigInteger> numberedNumIdCache = new HashMap<>();
+    private final Map<Integer, NumRef> groupCache = new HashMap<>();
 
     public BigInteger getBulletNumId(XWPFDocument docx) {
         if (bulletNumId != null) return bulletNumId;
@@ -30,14 +32,9 @@ public class NumberingHelper {
         return bulletNumId;
     }
 
-    public BigInteger getNumberedNumId(XWPFDocument docx, String prefix, int start) {
-        String key = prefix + ":" + start;
-        return numberedNumIdCache.computeIfAbsent(key, k -> createNumberedNumbering(docx, prefix, start));
-    }
-
-    /** Legacy method — creates a new numbering each call (for backward compat). */
-    public BigInteger getNumberedNumId(XWPFDocument docx) {
-        return getNumberedNumId(docx, "", 1);
+    /** Get or create numId for a numbered group. groupNum is managed by caller. */
+    public NumRef getNumberedNumId(XWPFDocument docx, String prefix, int start, int groupNum) {
+        return groupCache.computeIfAbsent(groupNum, g -> createNumberedNumbering(docx, prefix, start));
     }
 
     private BigInteger createBulletNumbering(XWPFDocument docx) {
@@ -63,34 +60,30 @@ public class NumberingHelper {
         }
     }
 
-    private BigInteger createNumberedNumbering(XWPFDocument docx, String prefix, int start) {
+    private NumRef createNumberedNumbering(XWPFDocument docx, String prefix, int start) {
         try {
             XWPFNumbering numbering = docx.createNumbering();
-            if (numbering == null) return BigInteger.ZERO;
+            if (numbering == null) return new NumRef(BigInteger.ZERO, 0);
 
             CTAbstractNum abstractNum = CTAbstractNum.Factory.newInstance();
             abstractNum.setAbstractNumId(BigInteger.valueOf(nextAbstractNumId++));
 
-            // Parse prefix segments (e.g., "15.1." → [15, 1])
             String[] prefixSegments = prefix.isEmpty() ? new String[0] : prefix.replaceAll("\\.$", "").split("\\.");
-            int numLevels = prefixSegments.length + 1; // prefix levels + 1 variable level
+            int numLevels = prefixSegments.length + 1;
+            int ilvl = prefixSegments.length; // variable level is the last
 
             for (int lvlIdx = 0; lvlIdx < numLevels; lvlIdx++) {
                 CTLvl lvl = abstractNum.addNewLvl();
                 lvl.setIlvl(BigInteger.valueOf(lvlIdx));
 
                 if (lvlIdx < prefixSegments.length) {
-                    // Constant level (prefix segment)
                     setStart(lvl, Integer.parseInt(prefixSegments[lvlIdx]));
                     setNumFmt(lvl, STNumberFormat.DECIMAL);
-                    // Level text: just the number (no dot for non-last levels, or with dot)
                     setLvlText(lvl, "%" + (lvlIdx + 1) + ".");
                     setIndent(lvl, 470 + lvlIdx * 360, 399);
                 } else {
-                    // Variable level (the actual list number)
                     setStart(lvl, start);
                     setNumFmt(lvl, STNumberFormat.DECIMAL);
-                    // Build level text: %1.%2.%3. ... etc.
                     StringBuilder lt = new StringBuilder();
                     for (int l = 0; l <= lvlIdx; l++) {
                         if (l > 0) lt.append(".");
@@ -104,9 +97,10 @@ public class NumberingHelper {
 
             var xwpfAbstractNum = new org.apache.poi.xwpf.usermodel.XWPFAbstractNum(abstractNum);
             var abstractNumId = numbering.addAbstractNum(xwpfAbstractNum);
-            return numbering.addNum(abstractNumId);
+            BigInteger numId = numbering.addNum(abstractNumId);
+            return new NumRef(numId, ilvl);
         } catch (Exception e) {
-            return BigInteger.ZERO;
+            return new NumRef(BigInteger.ZERO, 0);
         }
     }
 

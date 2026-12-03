@@ -16,7 +16,7 @@ public class ColumnDetector {
 
     private static final float BIN_SIZE = 1.0f;
     private static final float MIN_GAP_FRACTION = 0.015f;  // 1.5% of region width
-    private static final float SPARSITY_THRESHOLD = 0.05f;  // 5% of max bin count
+    private static final float SPARSITY_THRESHOLD = 0.02f;  // 2% of max bin count
 
     public List<ColumnRegion> detectColumns(List<Word> words, ColumnRegion region) {
         List<ColumnRegion> result = new ArrayList<>();
@@ -54,7 +54,10 @@ public class ColumnDetector {
         if (numBins <= 1) return null;
 
         int[] binCount = new int[numBins];
+        float regionWidth = region.width();
         for (Word w : words) {
+            // Skip full-width words (titles/headers spanning both columns) — they fill all bins and mask gaps
+            if (w.width() > regionWidth * 0.6f) continue;
             int startBin = Math.max(0, (int) ((w.x() - region.x0()) / BIN_SIZE));
             int endBin = Math.min(numBins - 1, (int) ((w.x() + w.width() - region.x0()) / BIN_SIZE));
             for (int b = startBin; b <= endBin; b++) {

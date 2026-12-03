@@ -17,7 +17,7 @@ import java.util.List;
 public class HeaderFooterDetector {
 
     private static final float HEADER_STRIP_HEIGHT = 21.5f;
-    private static final float FOOTER_STRIP_HEIGHT = 21.5f;
+    private static final float FOOTER_STRIP_HEIGHT = 19.0f;
     private static final float TEXT_SIMILARITY_THRESHOLD = 0.6f;
 
     private final LineBuilder lineBuilder = new LineBuilder();

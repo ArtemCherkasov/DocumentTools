@@ -37,7 +37,7 @@ public class FontMapper {
             return new FontMappingResult("Arial", bold, italic);
         }
         if (name.contains("Webdings")) {
-            return new FontMappingResult("Arial", false, false);
+            return new FontMappingResult("Wingdings", false, false);
         }
         if (name.contains("Courier")) {
             return new FontMappingResult("Courier New", bold, italic);
