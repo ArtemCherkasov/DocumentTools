@@ -39,6 +39,13 @@ public class TableInferrer {
     private static final boolean Y_RHYTHM_PROTECT_TABLES = true;
     private static final Pattern NUMBERED_HEADING = Pattern.compile("^\\d+(\\.\\d+)*\\.\\s");
 
+    // Aligned-gutter text split (two-column text without table-grade gaps)
+    private static final float GUTTER_MIN_GAP = 5.0f;
+    private static final float GUTTER_CHANNEL = 2.5f;
+    private static final int MIN_GUTTER_RUN = 15;
+    private static final int MAX_GUTTER_RUN_MISSES = 3;
+    private static final float GUTTER_SUPPORT = 0.75f;
+
     private final boolean matchEtalon;
 
     public TableInferrer() {
@@ -192,6 +199,32 @@ public class TableInferrer {
         boolean[] inDemote = new boolean[lines.size()];
         for (int[] region : demoteRegions) {
             for (int j = region[0]; j <= region[1]; j++) inDemote[j] = true;
+        }
+
+        // TEMP-DEBUG: classification of regions
+        {
+            StringBuilder dbg = new StringBuilder();
+            dbg.append("DBG inferTablesAndText: lines=").append(lines.size())
+               .append(" tables=").append(tableRegions.size())
+               .append(" demotes=").append(demoteRegions.size());
+            for (int[] r : demoteRegions) {
+                List<StyledFragment> fr = lines.get(r[0]).fragments();
+                String t = fr.isEmpty() ? "" : fr.get(0).text();
+                dbg.append(" demote[y=").append(lines.get(r[0]).y()).append(" n=")
+                   .append(r[1] - r[0] + 1).append(" first=")
+                   .append(t, 0, Math.min(18, t.length())).append("]");
+            }
+            List<StyledLine> tb = new ArrayList<>();
+            for (int j = 0; j < lines.size(); j++) {
+                if (!inTable[j] && !inDemote[j]) tb.add(lines.get(j));
+            }
+            dbg.append(" textLines=").append(tb.size());
+            if (!tb.isEmpty()) {
+                List<StyledFragment> fr = tb.get(0).fragments();
+                String t = fr.isEmpty() ? "" : fr.get(0).text();
+                dbg.append(" textFirst=").append(t, 0, Math.min(18, t.length()));
+            }
+            System.out.println(dbg);
         }
 
         // Pre-compute demote blocks for each region
@@ -841,10 +874,10 @@ public class TableInferrer {
             }
         }
         if (usedCount < 2) {
-            // Fallback: treat as regular text
+            // Fallback: treat as regular text (with rstrip)
             List<StyledLine> regionLines = new ArrayList<>();
             for (int j = region[0]; j <= region[1]; j++) regionLines.add(lines.get(j));
-            return linesToTextBlocks(regionLines, column);
+            return linesToTextBlocks(rstripLines(regionLines), column);
         }
 
         // Compute boundaryX: use midpoint between the two column Xs as fallback
@@ -1065,13 +1098,164 @@ public class TableInferrer {
         return result;
     }
 
+    /** Strip trailing spaces from all fragments in each line. */
+    private List<StyledLine> rstripLines(List<StyledLine> lines) {
+        List<StyledLine> result = new ArrayList<>();
+        for (StyledLine line : lines) {
+            List<StyledFragment> rstripped = new ArrayList<>();
+            for (StyledFragment f : line.fragments()) rstripped.add(rstripFragment(f));
+            result.add(new StyledLine(rstripped, line.startX(), line.endX(), line.y()));
+        }
+        return result;
+    }
+
     private List<ContentBlock> linesToTextBlocks(List<StyledLine> lines, ColumnRegion column) {
+        List<StyledLine> cleanLines = rstripLines(lines);
+        List<ContentBlock> split = tryAlignedGutterSplit(cleanLines, column);
+        if (split != null) return split;
+
         ParagraphMerger merger = new ParagraphMerger();
-        List<Paragraph> paragraphs = merger.merge(lines, column);
+        List<Paragraph> paragraphs = merger.merge(cleanLines, column);
         List<ContentBlock> blocks = new ArrayList<>();
         for (Paragraph p : paragraphs) {
             blocks.add(new ContentBlock.ParagraphBlock(p));
         }
         return blocks;
+    }
+
+    /**
+     * Two-column text without table-grade gaps (e.g. small-print rules
+     * excerpts with ~5-10pt gutters): when a long run of lines shares a
+     * narrow vertical whitespace channel, split the run into left/right
+     * streams (column-flow reading order, like the etalon's multi-column
+     * sections) so numbered clauses start their own paragraphs.
+     * Returns null when no aligned gutter is found.
+     */
+    private List<ContentBlock> tryAlignedGutterSplit(List<StyledLine> lines, ColumnRegion column) {
+        if (lines.size() < MIN_GUTTER_RUN) return null;
+
+        // Vote for gap channels: every inter-fragment gap >= GUTTER_MIN_GAP
+        // votes for the start X of the right-hand fragment.
+        Map<Integer, boolean[]> votes = new HashMap<>();
+        for (int i = 0; i < lines.size(); i++) {
+            List<StyledFragment> frags = lines.get(i).fragments();
+            for (int k = 1; k < frags.size(); k++) {
+                float prevEnd = frags.get(k - 1).x() + frags.get(k - 1).width();
+                float gap = frags.get(k).x() - prevEnd;
+                if (gap < GUTTER_MIN_GAP) continue;
+                int bin = Math.round(frags.get(k).x() / GUTTER_CHANNEL);
+                votes.computeIfAbsent(bin, b -> new boolean[lines.size()])[i] = true;
+            }
+        }
+
+        // Find the longest qualifying window of consecutive lines per channel
+        int bestBin = -1, bestStart = -1, bestEnd = -1, bestLen = 0;
+        for (var entry : votes.entrySet()) {
+            boolean[] flags = entry.getValue();
+            int misses = 0, hits = 0, s = 0;
+            for (int e2 = 0; e2 < flags.length; e2++) {
+                if (flags[e2]) hits++; else misses++;
+                while (misses > MAX_GUTTER_RUN_MISSES) {
+                    if (flags[s]) hits--; else misses--;
+                    s++;
+                }
+                int len = e2 - s + 1;
+                if (len >= MIN_GUTTER_RUN && hits >= GUTTER_SUPPORT * len && len > bestLen) {
+                    bestLen = len;
+                    bestBin = entry.getKey();
+                    bestStart = s;
+                    bestEnd = e2;
+                }
+            }
+        }
+        if (bestBin < 0) return null;
+
+        // Median gap position of the winning channel within the window
+        List<Float> xs = new ArrayList<>();
+        for (int j = bestStart; j <= bestEnd; j++) {
+            List<StyledFragment> frags = lines.get(j).fragments();
+            for (int k = 1; k < frags.size(); k++) {
+                float prevEnd = frags.get(k - 1).x() + frags.get(k - 1).width();
+                if (frags.get(k).x() - prevEnd >= GUTTER_MIN_GAP
+                        && Math.round(frags.get(k).x() / GUTTER_CHANNEL) == bestBin) {
+                    xs.add(frags.get(k).x());
+                }
+            }
+        }
+        if (xs.isEmpty()) return null;
+        xs.sort(Float::compare);
+        float gutterX = xs.get(xs.size() / 2);
+
+        // Both sides must carry text (else it is a one-sided region edge)
+        int leftSide = 0, rightSide = 0;
+        for (int j = bestStart; j <= bestEnd; j++) {
+            List<StyledFragment> frags = lines.get(j).fragments();
+            if (frags.isEmpty()) continue;
+            float minCenter = Float.MAX_VALUE, maxCenter = -Float.MAX_VALUE;
+            for (StyledFragment f : frags) {
+                float c = f.x() + f.width() / 2.0f;
+                minCenter = Math.min(minCenter, c);
+                maxCenter = Math.max(maxCenter, c);
+            }
+            if (minCenter < gutterX - 2) leftSide++;
+            if (maxCenter >= gutterX + 2) rightSide++;
+        }
+        if (leftSide < 5 || rightSide < 5) return null;
+
+        // Split the run into left/right streams (a fragment spanning the
+        // channel keeps the whole line as a full-width paragraph between
+        // the streams)
+        List<StyledLine> leftLines = new ArrayList<>();
+        List<StyledLine> rightLines = new ArrayList<>();
+        List<StyledLine> middleLines = new ArrayList<>();
+        for (int j = bestStart; j <= bestEnd; j++) {
+            StyledLine line = lines.get(j);
+            List<StyledFragment> leftFrags = new ArrayList<>();
+            List<StyledFragment> rightFrags = new ArrayList<>();
+            boolean crosses = false;
+            for (StyledFragment f : line.fragments()) {
+                float center = f.x() + f.width() / 2.0f;
+                if (f.x() < gutterX - 1.0f && f.x() + f.width() > gutterX + 1.0f) {
+                    crosses = true;
+                    break;
+                }
+                if (center < gutterX) leftFrags.add(f);
+                else rightFrags.add(f);
+            }
+            if (crosses) {
+                middleLines.add(line);
+                continue;
+            }
+            if (!leftFrags.isEmpty()) leftLines.add(subLine(leftFrags, line.y()));
+            if (!rightFrags.isEmpty()) rightLines.add(subLine(rightFrags, line.y()));
+        }
+
+        List<ContentBlock> result = new ArrayList<>();
+        if (bestStart > 0) {
+            result.addAll(linesToTextBlocks(lines.subList(0, bestStart), column));
+        }
+        ColumnRegion leftCol = new ColumnRegion(column.x0(), gutterX, column.y0(), column.y1());
+        ColumnRegion rightCol = new ColumnRegion(gutterX, column.x1(), column.y0(), column.y1());
+        ParagraphMerger merger = new ParagraphMerger();
+        for (Paragraph p : merger.merge(leftLines, leftCol)) {
+            result.add(new ContentBlock.ParagraphBlock(p));
+        }
+        for (StyledLine ml : middleLines) {
+            result.add(new ContentBlock.ParagraphBlock(
+                    new Paragraph(List.of(ml), TextAlignment.LEFT, 0, false, false)));
+        }
+        for (Paragraph p : merger.merge(rightLines, rightCol)) {
+            result.add(new ContentBlock.ParagraphBlock(p));
+        }
+        if (bestEnd + 1 < lines.size()) {
+            result.addAll(linesToTextBlocks(lines.subList(bestEnd + 1, lines.size()), column));
+        }
+        return result;
+    }
+
+    private StyledLine subLine(List<StyledFragment> frags, float y) {
+        float sx = frags.get(0).x();
+        float ex = frags.get(frags.size() - 1).x() + frags.get(frags.size() - 1).width();
+        return new StyledLine(frags, sx, ex, y);
     }
 }

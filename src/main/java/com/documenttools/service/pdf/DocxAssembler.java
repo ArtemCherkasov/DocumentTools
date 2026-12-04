@@ -206,18 +206,32 @@ public class DocxAssembler {
         return PUNCTUATION_BRACKETS.indexOf(c) >= 0;
     }
 
+    /** Max spaces inserted for a wide inter-fragment gap (justify padding,
+     *  column gutters) — keeps runs under the 10-space text-quality limit. */
+    private static final int MAX_GAP_SPACES = 5;
+
+    /** Collapse internal space runs to one and strip justify tails (layout is
+     *  preserved: spacers are computed from X geometry, not text length). */
+    private String normalizeFragmentText(String text) {
+        String t = text.replaceAll("\\s{2,}", " ");
+        return t.stripTrailing();
+    }
+
     /** Render styled line runs into an existing paragraph (used for header/footer). */
     private void renderLineRuns(XWPFParagraph p, StyledLine line) {
         StyledFragment prevFrag = null;
         for (StyledFragment frag : line.fragments()) {
             String text = frag.text();
             if (text == null || text.isEmpty()) continue;
+            text = normalizeFragmentText(text);
+            if (text.isEmpty()) continue;
 
             if (prevFrag != null) {
                 float prevEndX = prevFrag.x() + prevFrag.width();
                 float gap = frag.x() - prevEndX;
                 if (gap > 1.5f) {
-                    int numSpaces = Math.max(1, (int) Math.round(gap / 3.5f));
+                    int numSpaces = Math.min(MAX_GAP_SPACES,
+                            Math.max(1, (int) Math.round(gap / 3.5f)));
                     XWPFRun spacer = p.createRun();
                     spacer.setText(" ".repeat(numSpaces));
                 }
@@ -246,6 +260,9 @@ public class DocxAssembler {
         XWPFParagraph p = docx.createParagraph();
         p.setAlignment(toPoiAlignment(para.alignment()));
 
+        StyledLine firstLine = para.lines().get(0);
+        float indentPt = Math.max(0, firstLine.startX() - margins.left());
+
         if (para.isListItem()) {
             try {
                 if (para.isNumbered()) {
@@ -256,10 +273,18 @@ public class DocxAssembler {
                     }
                     var ref = numberingHelper.getNumberedNumId(docx, para.numberPrefix(), para.numberStart(), currentGroupNum);
                     p.setNumID(ref.numId());
-                    // Set ilvl for multi-level numbering
-                    if (ref.ilvl() > 0) {
+                    // Compute visual nesting level from indentation thresholds
+                    int visualLevel;
+                    if (indentPt < 7) visualLevel = 0;
+                    else if (indentPt < 15) visualLevel = 1;
+                    else if (indentPt < 40) visualLevel = 2;
+                    else if (indentPt < 60) visualLevel = 3;
+                    else if (indentPt < 200) visualLevel = 4;
+                    else visualLevel = 5;
+                    int finalIlvl = Math.max(ref.ilvl(), visualLevel);
+                    if (finalIlvl > 0) {
                         var numPr = p.getCTP().getPPr().getNumPr();
-                        numPr.addNewIlvl().setVal(BigInteger.valueOf(ref.ilvl()));
+                        numPr.addNewIlvl().setVal(BigInteger.valueOf(finalIlvl));
                     }
                 } else {
                     BigInteger numId = numberingHelper.getBulletNumId(docx);
@@ -270,9 +295,6 @@ public class DocxAssembler {
         } else {
             currentGroupPrefix = null;
         }
-
-        StyledLine firstLine = para.lines().get(0);
-        float indentPt = Math.max(0, firstLine.startX() - margins.left());
         int indentTwips = (int) (indentPt * POINTS_TO_TWIPS);
         if (indentTwips > 20) {
             p.setIndentationLeft(indentTwips);
@@ -306,12 +328,15 @@ public class DocxAssembler {
             for (StyledFragment frag : line.fragments()) {
                 String text = frag.text();
                 if (text == null || text.isEmpty()) continue;
+                text = normalizeFragmentText(text);
+                if (text.isEmpty()) continue;
 
                 if (prevFrag != null) {
                     float prevEndX = prevFrag.x() + prevFrag.width();
                     float gap = frag.x() - prevEndX;
                     if (gap > 1.5f) {
-                        int numSpaces = Math.max(1, (int) Math.round(gap / 3.5f));
+                        int numSpaces = Math.min(MAX_GAP_SPACES,
+                                Math.max(1, (int) Math.round(gap / 3.5f)));
                         XWPFRun spacer = p.createRun();
                         spacer.setText(" ".repeat(numSpaces));
                     }
@@ -627,6 +652,7 @@ public class DocxAssembler {
                         } catch (Exception ignored) {}
                         cellText = stripped;
                     }
+                    cellText = normalizeFragmentText(cellText);
 
                     StyledFragment frag = new StyledFragment(
                             cellText, cell.fontName(), cell.fontSize(),

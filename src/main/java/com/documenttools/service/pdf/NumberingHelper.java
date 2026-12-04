@@ -68,14 +68,16 @@ public class NumberingHelper {
             CTAbstractNum abstractNum = CTAbstractNum.Factory.newInstance();
             abstractNum.setAbstractNumId(BigInteger.valueOf(nextAbstractNumId++));
 
-            // Cyrillic letter list: single-level LOWER_LETTER with ")" suffix
+            // Cyrillic letter list: multi-level LOWER_LETTER with ")" suffix
             if ("@letter".equals(prefix)) {
-                CTLvl lvl = abstractNum.addNewLvl();
-                lvl.setIlvl(BigInteger.ZERO);
-                setStart(lvl, 1);
-                setNumFmt(lvl, STNumberFormat.LOWER_LETTER);
-                setLvlText(lvl, "%1)");
-                setIndent(lvl, 470, 399);
+                for (int lvlIdx = 0; lvlIdx <= 5; lvlIdx++) {
+                    CTLvl lvl = abstractNum.addNewLvl();
+                    lvl.setIlvl(BigInteger.valueOf(lvlIdx));
+                    setStart(lvl, 1);
+                    setNumFmt(lvl, STNumberFormat.LOWER_LETTER);
+                    setLvlText(lvl, "%1)");
+                    setIndent(lvl, 470 + lvlIdx * 360, 399);
+                }
 
                 var xwpfAbstractNum = new org.apache.poi.xwpf.usermodel.XWPFAbstractNum(abstractNum);
                 var abstractNumId = numbering.addAbstractNum(xwpfAbstractNum);
@@ -84,8 +86,9 @@ public class NumberingHelper {
             }
 
             String[] prefixSegments = prefix.isEmpty() ? new String[0] : prefix.replaceAll("\\.$", "").split("\\.");
-            int numLevels = prefixSegments.length + 1;
-            int ilvl = prefixSegments.length; // variable level is the last
+            int prefixIlvl = prefixSegments.length;
+            int numLevels = 6; // always create levels 0..5
+            int ilvl = prefixIlvl;
 
             for (int lvlIdx = 0; lvlIdx < numLevels; lvlIdx++) {
                 CTLvl lvl = abstractNum.addNewLvl();
