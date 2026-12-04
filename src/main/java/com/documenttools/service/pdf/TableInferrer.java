@@ -4,6 +4,9 @@ import com.documenttools.service.pdf.layout.ParagraphMerger;
 import com.documenttools.service.pdf.model.ColumnRegion;
 import com.documenttools.service.pdf.model.ContentBlock;
 import com.documenttools.service.pdf.model.Paragraph;
+import com.documenttools.service.pdf.model.Skeleton;
+import com.documenttools.service.pdf.model.SkeletonCell;
+import com.documenttools.service.pdf.model.SkeletonRow;
 import com.documenttools.service.pdf.model.StyledFragment;
 import com.documenttools.service.pdf.model.StyledLine;
 import com.documenttools.service.pdf.model.TableCell;
@@ -267,15 +270,12 @@ public class TableInferrer {
 
     /**
      * In matchEtalon mode, demote 2-column regions where the left column has
-     * paragraph-like text (multi-word cells) to body paragraphs. This reproduces
-     * the etalon's cross-column merged text instead of creating a table.
+     * paragraph-like text (multi-word cells) to body paragraphs.
      */
     private boolean shouldDemoteToText(List<StyledLine> lines, int[] region, List<Float> columnXs) {
-        // Only demote small regions (≤10 rows) — allows for table expansion
         int totalRows = region[1] - region[0] + 1;
         if (totalRows > 10) return false;
 
-        // Count used columns in this region
         boolean[] colUsed = new boolean[columnXs.size()];
         for (int j = region[0]; j <= region[1]; j++) {
             for (StyledFragment f : lines.get(j).fragments()) {
@@ -288,17 +288,9 @@ public class TableInferrer {
             }
         }
         int usedCount = 0;
-        float firstColX = 0;
-        for (int c = 0; c < columnXs.size(); c++) {
-            if (colUsed[c]) {
-                if (usedCount == 0) firstColX = columnXs.get(c);
-                usedCount++;
-            }
-        }
+        for (int c = 0; c < columnXs.size(); c++) if (colUsed[c]) usedCount++;
         if (usedCount < 2) return false;
 
-        // Count well-separated columns (>= MIN_COLUMN_GAP apart) to filter
-        // false boundaries from word-start positions within text columns.
         int effectiveCols = 0;
         float prevSepX = -MIN_COLUMN_GAP;
         for (int c = 0; c < columnXs.size(); c++) {
@@ -307,8 +299,6 @@ public class TableInferrer {
                 prevSepX = columnXs.get(c);
             }
         }
-        // Real tables: 4+ well-separated columns AND >=30% of rows have 3+ column matches.
-        // Text blocks: <4 well-separated columns or low column occupancy.
         if (effectiveCols >= 4) {
             int multiColRows = 0;
             for (int j = region[0]; j <= region[1]; j++) {
@@ -323,6 +313,51 @@ public class TableInferrer {
             if (multiColRows >= totalRows * 0.3) return false;
         }
         return true;
+    }
+
+    private enum RegionClassification { TABLE, DEMOTE, TEXT }
+
+    /**
+     * Skeleton-based region classifier (for future use).
+     */
+    private RegionClassification classifyRegion(Skeleton skeleton, List<StyledLine> regionLines) {
+        if (!skeleton.valid()) {
+            if (regionLines.size() >= 10) return RegionClassification.TABLE;
+            return RegionClassification.TEXT;
+        }
+
+        int logicalCols = skeleton.rows().stream()
+                .mapToInt(r -> r.spans().size()).max().orElse(0);
+
+        if (logicalCols == 2) {
+            double leftMultiWord = computeLeftMultiWordFraction(regionLines, skeleton);
+            if (leftMultiWord > 0.5) return RegionClassification.DEMOTE;
+        }
+        return RegionClassification.TABLE;
+    }
+
+    /**
+     * Fraction of rows where the left column's combined text has > 1 word.
+     */
+    private double computeLeftMultiWordFraction(List<StyledLine> regionLines, Skeleton skeleton) {
+        if (skeleton.gridX().size() < 3) return 0;
+        float firstBoundary = skeleton.gridX().get(1);
+        int multiWordCount = 0;
+        int totalRows = 0;
+        for (StyledLine line : regionLines) {
+            if (line.fragments().isEmpty()) continue;
+            totalRows++;
+            StringBuilder leftText = new StringBuilder();
+            for (StyledFragment f : line.fragments()) {
+                if (f.x() < firstBoundary - X_TOLERANCE) {
+                    if (leftText.length() > 0) leftText.append(' ');
+                    leftText.append(f.text());
+                }
+            }
+            String text = leftText.toString().strip();
+            if (text.split("\\s+").length > 1) multiWordCount++;
+        }
+        return totalRows > 0 ? (double) multiWordCount / totalRows : 0;
     }
 
     private boolean isGapLine(boolean[] isCoreRow, int i, int size) {
@@ -526,7 +561,111 @@ public class TableInferrer {
         return filtered;
     }
 
+    private final TableSkeleton skeletonBuilder = new TableSkeleton();
+
     private ContentBlock.TableBlock buildTableBlock(List<StyledLine> tableLines, List<Float> columnXs) {
+        Skeleton skeleton = skeletonBuilder.build(tableLines, columnXs);
+        if (!skeleton.valid()) {
+            return buildTableBlockLegacy(tableLines, columnXs);
+        }
+
+        List<Float> gridX = skeleton.gridX();
+        int gridColumnCount = gridX.size() - 1;
+
+        // Grid column widths in points
+        List<Float> columnWidths = new ArrayList<>();
+        for (int gi = 0; gi < gridColumnCount; gi++) {
+            columnWidths.add(gridX.get(gi + 1) - gridX.get(gi));
+        }
+
+        // Build rows with gridSpan info
+        List<List<TableCell>> rows = new ArrayList<>();
+        for (int ri = 0; ri < tableLines.size(); ri++) {
+            StyledLine line = tableLines.get(ri);
+            SkeletonRow skelRow = skeleton.rows().get(ri);
+            rows.add(buildSkeletonRow(line, skelRow, gridX));
+        }
+
+        // vMerge post-pass: detect consecutive rows where cell is empty but
+        // the same column in the previous row has text
+        detectVMerge(rows);
+
+        return new ContentBlock.TableBlock(new TableData(rows, columnWidths, gridColumnCount));
+    }
+
+    /**
+     * Build a row from skeleton cells: assign fragments to cells by X range,
+     * set gridSpan on each TableCell.
+     */
+    private List<TableCell> buildSkeletonRow(StyledLine line, SkeletonRow skelRow,
+                                              List<Float> gridX) {
+        List<TableCell> row = new ArrayList<>();
+        for (SkeletonCell skelCell : skelRow.cells()) {
+            float cellLeft = gridX.get(skelCell.startCol());
+            float cellRight = gridX.get(skelCell.endCol());
+
+            StringBuilder text = new StringBuilder();
+            StyledFragment firstFrag = null;
+            for (StyledFragment f : line.fragments()) {
+                float fragLeft = f.x();
+                float fragRight = f.x() + f.width();
+                // Fragment belongs to this cell if its center is within [cellLeft, cellRight)
+                float fragCenter = (fragLeft + fragRight) / 2.0f;
+                if (fragCenter >= cellLeft - X_TOLERANCE && fragCenter < cellRight - X_TOLERANCE * 0.5f) {
+                    if (text.length() > 0) text.append(' ');
+                    text.append(f.text());
+                    if (firstFrag == null) firstFrag = f;
+                }
+            }
+
+            String cellText = text.toString();
+            if (firstFrag != null) {
+                row.add(new TableCell(cellText, firstFrag.fontName(), firstFrag.fontSize(),
+                        firstFrag.bold(), firstFrag.italic(), firstFrag.color(),
+                        cellLeft, cellRight - cellLeft, line.y(),
+                        skelCell.gridSpan(), null));
+            } else {
+                row.add(new TableCell("", "Arial", 9, false, false, "000000",
+                        cellLeft, cellRight - cellLeft, line.y(),
+                        skelCell.gridSpan(), null));
+            }
+        }
+        return row;
+    }
+
+    /**
+     * Detect vMerge: consecutive rows where a cell is empty but the same
+     * column position in the previous row has text.
+     */
+    private void detectVMerge(List<List<TableCell>> rows) {
+        for (int r = 1; r < rows.size(); r++) {
+            List<TableCell> prevRow = rows.get(r - 1);
+            List<TableCell> currRow = rows.get(r);
+            // Match cells by startCol (x position) and gridSpan
+            for (int cc = 0; cc < currRow.size(); cc++) {
+                TableCell curr = currRow.get(cc);
+                if (!curr.text().isEmpty()) continue;
+                for (int pc = 0; pc < prevRow.size(); pc++) {
+                    TableCell prev = prevRow.get(pc);
+                    if (prev.text().isEmpty()) continue;
+                    if (Math.abs(prev.x() - curr.x()) <= X_TOLERANCE &&
+                        prev.gridSpan() == curr.gridSpan()) {
+                        // vMerge: mark prev as restart, curr as continue
+                        prevRow.set(pc, new TableCell(prev.text(), prev.fontName(), prev.fontSize(),
+                                prev.bold(), prev.italic(), prev.color(), prev.x(), prev.width(),
+                                prev.y(), prev.gridSpan(), "restart"));
+                        currRow.set(cc, new TableCell(curr.text(), curr.fontName(), curr.fontSize(),
+                                curr.bold(), curr.italic(), curr.color(), curr.x(), curr.width(),
+                                curr.y(), curr.gridSpan(), "continue"));
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    /** Legacy table building (fallback when skeleton is invalid). */
+    private ContentBlock.TableBlock buildTableBlockLegacy(List<StyledLine> tableLines, List<Float> columnXs) {
         List<Float> usedColumns = new ArrayList<>();
         for (float colX : columnXs) {
             for (StyledLine line : tableLines) {
@@ -542,7 +681,7 @@ public class TableInferrer {
 
         List<List<TableCell>> rows = new ArrayList<>();
         for (StyledLine line : tableLines) {
-            rows.add(buildRow(line, usedColumns));
+            rows.add(buildRowLegacy(line, usedColumns));
         }
 
         List<Float> columnWidths = new ArrayList<>();
@@ -555,7 +694,7 @@ public class TableInferrer {
         return new ContentBlock.TableBlock(new TableData(rows, columnWidths));
     }
 
-    private List<TableCell> buildRow(StyledLine line, List<Float> columnXs) {
+    private List<TableCell> buildRowLegacy(StyledLine line, List<Float> columnXs) {
         int numCols = columnXs.size();
         String[] cellTexts = new String[numCols];
         StyledFragment[] cellFrags = new StyledFragment[numCols];

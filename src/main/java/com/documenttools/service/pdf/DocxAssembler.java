@@ -33,6 +33,7 @@ import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTRPr;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTSectPr;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTText;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.STUnderline;
+import org.openxmlformats.schemas.wordprocessingml.x2006.main.STMerge;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.STTblLayoutType;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.STTblWidth;
 
@@ -67,6 +68,8 @@ public class DocxAssembler {
         XWPFDocument docx = new XWPFDocument();
         if (pages.isEmpty()) return docx;
 
+        boolean skeletonOnly = "true".equals(System.getProperty("docx.skeletonOnly"));
+
         // Set up document-level sectPr (will be assigned to the LAST section)
         setPageLayout(docx, pdf, pages.get(pages.size() - 1).margins());
         numberingHelper = new NumberingHelper();
@@ -95,9 +98,13 @@ public class DocxAssembler {
                     imgIdx++;
                 }
                 if (block instanceof ContentBlock.ParagraphBlock pb) {
-                    renderParagraph(docx, pb.paragraph(), pages.get(i).margins(), pageHyperlinks);
+                    if (skeletonOnly) {
+                        docx.createParagraph(); // empty paragraph in skeleton mode
+                    } else {
+                        renderParagraph(docx, pb.paragraph(), pages.get(i).margins(), pageHyperlinks);
+                    }
                 } else if (block instanceof ContentBlock.TableBlock tb) {
-                    renderTable(docx, tb.table(), pageHyperlinks);
+                    renderTable(docx, tb.table(), pageHyperlinks, skeletonOnly);
                 }
             }
             // Render remaining images after all content
@@ -521,14 +528,17 @@ public class DocxAssembler {
     }
 
     private void renderTable(XWPFDocument docx, TableData table,
-                              List<Hyperlink> pageHyperlinks) {
+                              List<Hyperlink> pageHyperlinks, boolean skeletonOnly) {
         List<List<com.documenttools.service.pdf.model.TableCell>> rows = table.rows();
         if (rows.isEmpty()) return;
 
-        int numCols = rows.stream().mapToInt(List::size).max().orElse(0);
-        if (numCols == 0) return;
+        int logicalCols = rows.stream().mapToInt(List::size).max().orElse(0);
+        if (logicalCols == 0) return;
 
-        XWPFTable tbl = docx.createTable(rows.size(), numCols);
+        // Grid columns: use gridColumnCount from TableData (may be > logicalCols due to gridSpan)
+        int gridCols = table.gridColumnCount() > 0 ? table.gridColumnCount() : logicalCols;
+
+        XWPFTable tbl = docx.createTable(rows.size(), gridCols);
 
         // Set column widths from TableData
         if (!table.columnWidths().isEmpty()) {
@@ -543,11 +553,11 @@ public class DocxAssembler {
             var tblGrid = ctTbl.getTblGrid();
             if (tblGrid == null) tblGrid = ctTbl.addNewTblGrid();
             // Ensure enough gridCol entries
-            while (tblGrid.sizeOfGridColArray() < numCols) {
+            while (tblGrid.sizeOfGridColArray() < gridCols) {
                 tblGrid.addNewGridCol();
             }
             float totalWidthPt = 0;
-            for (int c = 0; c < Math.min(numCols, table.columnWidths().size()); c++) {
+            for (int c = 0; c < Math.min(gridCols, table.columnWidths().size()); c++) {
                 int widthTwips = (int) (table.columnWidths().get(c) * POINTS_TO_TWIPS);
                 tblGrid.getGridColArray(c).setW(BigInteger.valueOf(widthTwips));
                 totalWidthPt += table.columnWidths().get(c);
@@ -561,22 +571,49 @@ public class DocxAssembler {
 
         for (int r = 0; r < rows.size(); r++) {
             List<com.documenttools.service.pdf.model.TableCell> row = rows.get(r);
-            for (int c = 0; c < row.size() && c < numCols; c++) {
+            var ctRow = tbl.getRow(r).getCtRow();
+
+            for (int c = 0; c < row.size(); c++) {
                 var cell = row.get(c);
                 XWPFTableCell tc = tbl.getRow(r).getCell(c);
+                var ctTc = tc.getCTTc();
+                var tcPr = ctTc.getTcPr();
+                if (tcPr == null) tcPr = ctTc.addNewTcPr();
 
-                // Set cell width
-                if (c < table.columnWidths().size()) {
-                    int cellWidthTwips = (int) (table.columnWidths().get(c) * POINTS_TO_TWIPS);
-                    var ctTc = tc.getCTTc();
-                    var tcPr = ctTc.getTcPr();
-                    if (tcPr == null) tcPr = ctTc.addNewTcPr();
+                // Set gridSpan
+                if (cell.gridSpan() > 1) {
+                    var gridSpan = tcPr.isSetGridSpan() ? tcPr.getGridSpan() : tcPr.addNewGridSpan();
+                    gridSpan.setVal(BigInteger.valueOf(cell.gridSpan()));
+                }
+
+                // Set vMerge
+                if (cell.vMerge() != null) {
+                    var vMerge = tcPr.isSetVMerge() ? tcPr.getVMerge() : tcPr.addNewVMerge();
+                    if ("restart".equals(cell.vMerge())) {
+                        vMerge.setVal(STMerge.RESTART);
+                    } else {
+                        vMerge.setVal(STMerge.CONTINUE);
+                    }
+                }
+
+                // Set cell width: sum of spanned grid columns
+                int spanStart = 0;
+                for (int sc = 0; sc < c; sc++) spanStart += row.get(sc).gridSpan();
+                int spanEnd = Math.min(spanStart + cell.gridSpan(), table.columnWidths().size());
+                float cellWidthPt = 0;
+                for (int sw = spanStart; sw < spanEnd; sw++) {
+                    if (sw < table.columnWidths().size()) cellWidthPt += table.columnWidths().get(sw);
+                }
+                if (cellWidthPt > 0) {
+                    int cellWidthTwips = (int) (cellWidthPt * POINTS_TO_TWIPS);
                     var tcW = tcPr.isSetTcW() ? tcPr.getTcW() : tcPr.addNewTcW();
                     tcW.setW(BigInteger.valueOf(cellWidthTwips));
                     tcW.setType(STTblWidth.DXA);
                 }
 
-                if (!cell.text().isEmpty()) {
+                if (skeletonOnly) {
+                    tc.setText("");
+                } else if (!cell.text().isEmpty()) {
                     tc.setText("");
                     XWPFParagraph cp = tc.getParagraphs().get(0);
 
@@ -613,6 +650,11 @@ public class DocxAssembler {
                         run.setFontSize(Math.round(fallback.fontSize()));
                     }
                 }
+            }
+
+            // Remove excess cells created by POI (gridCols > row.size() due to gridSpan)
+            while (ctRow.sizeOfTcArray() > row.size()) {
+                ctRow.removeTc(row.size());
             }
         }
     }
