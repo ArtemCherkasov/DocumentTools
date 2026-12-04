@@ -271,9 +271,9 @@ public class TableInferrer {
      * the etalon's cross-column merged text instead of creating a table.
      */
     private boolean shouldDemoteToText(List<StyledLine> lines, int[] region, List<Float> columnXs) {
-        // Only demote small regions (≤35 rows) — allows for table expansion
+        // Only demote small regions (≤10 rows) — allows for table expansion
         int totalRows = region[1] - region[0] + 1;
-        if (totalRows > 35) return false;
+        if (totalRows > 10) return false;
 
         // Count used columns in this region
         boolean[] colUsed = new boolean[columnXs.size()];
@@ -434,8 +434,8 @@ public class TableInferrer {
 
     private List<Float> findColumnBoundaries(List<StyledLine> lines, boolean[] isCoreRow) {
         List<Float> candidates = collectBoundaries(lines, isCoreRow, true, Math.max(MIN_TABLE_ROWS, 10));
-        // Validate each candidate: keep only column Xs that appear in >=50%
-        // of core rows. False boundaries from justified-text gaps have low
+        // Validate each candidate: keep only column Xs that appear in at least
+        // 2 core rows. False boundaries from justified-text gaps have low
         // occupancy because word-start positions vary across lines.
         int coreCount = 0;
         for (boolean b : isCoreRow) if (b) coreCount++;
@@ -453,7 +453,7 @@ public class TableInferrer {
                     }
                 }
             }
-            if (matchCount >= coreCount * 0.3f) {
+            if (matchCount >= 2) {
                 validated.add(colX);
             }
         }
