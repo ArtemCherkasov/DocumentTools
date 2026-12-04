@@ -801,6 +801,18 @@ public class TableInferrer {
     }
 
     /**
+     * Strip trailing spaces from a fragment's text (justify-padding cleanup).
+     * Returns the same fragment if no trailing spaces.
+     */
+    private StyledFragment rstripFragment(StyledFragment f) {
+        String t = f.text();
+        if (t == null || t.isEmpty() || !t.endsWith(" ")) return f;
+        String stripped = t.stripTrailing();
+        return new StyledFragment(stripped, f.fontName(), f.fontSize(),
+                f.bold(), f.italic(), f.color(), f.x(), f.width());
+    }
+
+    /**
      * Build separate paragraph blocks for left and right columns of a demote region.
      * Splits each line's fragments by boundaryX, merges each column independently.
      */
@@ -860,8 +872,11 @@ public class TableInferrer {
             }
             if (startsAtLeft && spansToRight && !hasLargeGap) {
                 fullWidthIndices.add(j);
+                List<StyledFragment> rstripped = new ArrayList<>();
+                for (StyledFragment f : line.fragments()) rstripped.add(rstripFragment(f));
+                StyledLine rsLine = new StyledLine(rstripped, line.startX(), line.endX(), line.y());
                 fullWidthBlocks.add(new ContentBlock.ParagraphBlock(
-                    new Paragraph(List.of(line), TextAlignment.LEFT, 0, false, false)));
+                    new Paragraph(List.of(rsLine), TextAlignment.LEFT, 0, false, false)));
             } else if (startsAtLeft && hasLargeGap) {
                 // Heading line with large gap but both sides are short text
                 int splitK = -1;
@@ -884,8 +899,11 @@ public class TableInferrer {
                     }
                     if (leftLen <= 60 && rightLen <= 60) {
                         fullWidthIndices.add(j);
+                        List<StyledFragment> rstripped = new ArrayList<>();
+                        for (StyledFragment f : line.fragments()) rstripped.add(rstripFragment(f));
+                        StyledLine rsLine = new StyledLine(rstripped, line.startX(), line.endX(), line.y());
                         fullWidthBlocks.add(new ContentBlock.ParagraphBlock(
-                            new Paragraph(List.of(line), TextAlignment.LEFT, 0, false, false)));
+                            new Paragraph(List.of(rsLine), TextAlignment.LEFT, 0, false, false)));
                     }
                 }
             }
@@ -915,8 +933,8 @@ public class TableInferrer {
 
             if (maxGap >= MIN_COLUMN_GAP && splitIdx > 0) {
                 // Split at the largest gap
-                for (int k = 0; k < splitIdx; k++) leftFrags.add(frags.get(k));
-                for (int k = splitIdx; k < frags.size(); k++) rightFrags.add(frags.get(k));
+                for (int k = 0; k < splitIdx; k++) leftFrags.add(rstripFragment(frags.get(k)));
+                for (int k = splitIdx; k < frags.size(); k++) rightFrags.add(rstripFragment(frags.get(k)));
             } else {
                 // No column gap found: all fragments belong to one column.
                 // Determine which column by checking if any fragment starts near secondColX.
@@ -928,9 +946,9 @@ public class TableInferrer {
                     }
                 }
                 if (hasRight) {
-                    rightFrags.addAll(frags);
+                    for (StyledFragment f : frags) rightFrags.add(rstripFragment(f));
                 } else {
-                    leftFrags.addAll(frags);
+                    for (StyledFragment f : frags) leftFrags.add(rstripFragment(f));
                 }
             }
             if (!leftFrags.isEmpty()) {

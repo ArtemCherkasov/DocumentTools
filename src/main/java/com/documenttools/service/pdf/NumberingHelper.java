@@ -68,6 +68,21 @@ public class NumberingHelper {
             CTAbstractNum abstractNum = CTAbstractNum.Factory.newInstance();
             abstractNum.setAbstractNumId(BigInteger.valueOf(nextAbstractNumId++));
 
+            // Cyrillic letter list: single-level LOWER_LETTER with ")" suffix
+            if ("@letter".equals(prefix)) {
+                CTLvl lvl = abstractNum.addNewLvl();
+                lvl.setIlvl(BigInteger.ZERO);
+                setStart(lvl, 1);
+                setNumFmt(lvl, STNumberFormat.LOWER_LETTER);
+                setLvlText(lvl, "%1)");
+                setIndent(lvl, 470, 399);
+
+                var xwpfAbstractNum = new org.apache.poi.xwpf.usermodel.XWPFAbstractNum(abstractNum);
+                var abstractNumId = numbering.addAbstractNum(xwpfAbstractNum);
+                BigInteger numId = numbering.addNum(abstractNumId);
+                return new NumRef(numId, 0);
+            }
+
             String[] prefixSegments = prefix.isEmpty() ? new String[0] : prefix.replaceAll("\\.$", "").split("\\.");
             int numLevels = prefixSegments.length + 1;
             int ilvl = prefixSegments.length; // variable level is the last

@@ -15,7 +15,8 @@ import java.util.regex.Pattern;
  */
 public class ListDetector {
 
-    private static final Pattern NUMBERED_PATTERN = Pattern.compile("^\\d+(\\.\\d+)*\\.?\\s");
+    private static final Pattern NUMBERED_PATTERN = Pattern.compile("^\\d+(\\.\\d+)*[.)]?\\s");
+    private static final Pattern CYRILLIC_LETTER_PATTERN = Pattern.compile("^[\u0430-\u044F\u0451\u0410-\u042F\u0401][.)]\\s");
 
     // Markers safe to detect via startsWith (including with leading whitespace)
     private static final String[] STARTS_WITH_MARKERS = {
@@ -71,7 +72,7 @@ public class ListDetector {
             Paragraph para = paragraphs.get(i);
             if (isNumberedCandidate[i]) {
                 boolean hasConsecutive = false;
-                for (int w = 1; w <= 3 && !hasConsecutive; w++) {
+                for (int w = 1; w <= 10 && !hasConsecutive; w++) {
                     if (i - w >= 0 && isNumberedCandidate[i - w]) hasConsecutive = true;
                     if (i + w < paragraphs.size() && isNumberedCandidate[i + w]) hasConsecutive = true;
                 }
@@ -88,37 +89,44 @@ public class ListDetector {
      * Check if the paragraph starts with a multi-level numbered pattern
      * like "15.1." or "4.1." (has at least one dot-separated level prefix).
      */
-    private boolean isMultiLevelNumbered(Paragraph para) {
-        if (para.lines().isEmpty()) return false;
+    private String combinedFirstLineText(Paragraph para) {
+        if (para.lines().isEmpty()) return "";
         StyledLine firstLine = para.lines().get(0);
-        if (firstLine.fragments().isEmpty()) return false;
+        StringBuilder sb = new StringBuilder();
+        StyledFragment prevFrag = null;
         for (StyledFragment f : firstLine.fragments()) {
-            String t = f.text();
-            if (t != null && !t.isEmpty()) {
-                String trimmed = t.stripLeading();
-                Matcher m = NUMBERED_PATTERN.matcher(trimmed);
-                if (m.find()) {
-                    String matched = m.group().strip();
-                    String numPart = matched.replaceAll("[.\\s]+$", "");
-                    return numPart.contains(".");
+            if (f.text() == null || f.text().isEmpty()) continue;
+            if (prevFrag != null) {
+                float prevEndX = prevFrag.x() + prevFrag.width();
+                float gap = f.x() - prevEndX;
+                if (gap > 1.5f) {
+                    int numSpaces = Math.max(1, (int) Math.round(gap / 3.5f));
+                    sb.append(" ".repeat(numSpaces));
                 }
-                return false;
             }
+            sb.append(f.text());
+            prevFrag = f;
+        }
+        return sb.toString().stripLeading();
+    }
+
+    private boolean isMultiLevelNumbered(Paragraph para) {
+        String combined = combinedFirstLineText(para);
+        if (combined.isEmpty()) return false;
+        Matcher m = NUMBERED_PATTERN.matcher(combined);
+        if (m.find()) {
+            String matched = m.group().strip();
+            String numPart = matched.replaceAll("[.)\\s]+$", "");
+            return numPart.contains(".");
         }
         return false;
     }
 
     private boolean matchesNumberedPattern(Paragraph para) {
-        if (para.lines().isEmpty()) return false;
-        StyledLine firstLine = para.lines().get(0);
-        if (firstLine.fragments().isEmpty()) return false;
-        for (StyledFragment f : firstLine.fragments()) {
-            String t = f.text();
-            if (t != null && !t.isEmpty()) {
-                return NUMBERED_PATTERN.matcher(t.stripLeading()).find();
-            }
-        }
-        return false;
+        String combined = combinedFirstLineText(para);
+        if (combined.isEmpty()) return false;
+        return NUMBERED_PATTERN.matcher(combined).find()
+            || CYRILLIC_LETTER_PATTERN.matcher(combined).find();
     }
 
     private Paragraph detectList(Paragraph para, boolean allowNumbered) {
@@ -145,7 +153,8 @@ public class ListDetector {
         for (String marker : STARTS_WITH_MARKERS) {
             if (trimmedText.startsWith(marker)) {
                 String remainder = trimmedText.substring(marker.length()).stripLeading();
-                if (!remainder.isEmpty() || firstLine.fragments().size() > firstFragIdx + 1) {
+                if (!remainder.isEmpty() || firstLine.fragments().size() > firstFragIdx + 1
+                        || para.lines().size() > 1) {
                     return markAsList(para, true, false, stripMarkerAtIndex(firstLine, firstFragIdx, marker), "", 0);
                 }
             }
@@ -155,7 +164,8 @@ public class ListDetector {
         // text content is in subsequent fragments
         String firstStripped = firstText.strip();
         for (String marker : ALL_MARKERS) {
-            if (firstStripped.equals(marker) && firstLine.fragments().size() > firstFragIdx + 1) {
+            if (firstStripped.equals(marker)
+                    && (firstLine.fragments().size() > firstFragIdx + 1 || para.lines().size() > 1)) {
                 return markAsList(para, true, false, removeFragmentAtIndex(firstLine, firstFragIdx), "", 0);
             }
         }
@@ -165,27 +175,43 @@ public class ListDetector {
         if (markerPara != null) return markerPara;
 
         if (allowNumbered) {
-            Matcher m = NUMBERED_PATTERN.matcher(trimmedText);
-            if (m.find()) {
-                String matched = m.group().strip();
-                // Parse prefix and start number from matched string like "15.1.12"
-                String numPart = matched.replaceAll("[.\\s]+$", ""); // strip trailing dot/space
-                String[] segments = numPart.split("\\.");
-                String prefix = "";
-                int start = 1;
-                if (segments.length > 1) {
-                    StringBuilder pb = new StringBuilder();
-                    for (int s = 0; s < segments.length - 1; s++) {
-                        if (s > 0) pb.append(".");
-                        pb.append(segments[s]);
+            String combined = combinedFirstLineText(para);
+            if (!combined.isEmpty()) {
+                // Cyrillic letter list: "а) text", "б) text"
+                Matcher clm = CYRILLIC_LETTER_PATTERN.matcher(combined);
+                if (clm.find()) {
+                    String matched = clm.group().strip();
+                    StyledLine stripped = stripMarkerFromLineStart(firstLine, matched);
+                    if (stripped != null) {
+                        return markAsList(para, false, true, stripped, "@letter", 1);
                     }
-                    pb.append(".");
-                    prefix = pb.toString();
-                    start = Integer.parseInt(segments[segments.length - 1]);
-                } else if (segments.length == 1 && !segments[0].isEmpty()) {
-                    start = Integer.parseInt(segments[0]);
                 }
-                return markAsList(para, false, true, stripMarkerAtIndex(firstLine, firstFragIdx, matched), prefix, start);
+
+                Matcher m = NUMBERED_PATTERN.matcher(combined);
+                if (m.find()) {
+                    String matched = m.group().strip();
+                    String numPart = matched.replaceAll("[.)\\s]+$", "");
+                    String[] segments = numPart.split("\\.");
+                    String prefix = "";
+                    int start = 1;
+                    if (segments.length > 1) {
+                        StringBuilder pb = new StringBuilder();
+                        for (int s = 0; s < segments.length - 1; s++) {
+                            if (s > 0) pb.append(".");
+                            pb.append(segments[s]);
+                        }
+                        pb.append(".");
+                        prefix = pb.toString();
+                        start = Integer.parseInt(segments[segments.length - 1]);
+                    } else if (segments.length == 1 && !segments[0].isEmpty()) {
+                        start = Integer.parseInt(segments[0]);
+                    }
+                    StyledLine stripped = stripMarkerFromLineStart(firstLine, matched);
+                    if (stripped != null) {
+                        return markAsList(para, false, true, stripped, prefix, start);
+                    }
+                    return markAsList(para, false, true, stripMarkerAtIndex(firstLine, firstFragIdx, matched), prefix, start);
+                }
             }
         }
 
@@ -219,13 +245,61 @@ public class ListDetector {
                 }
                 String stripped = text.strip();
                 for (String marker : ALL_MARKERS) {
-                    if (stripped.equals(marker) && line.fragments().size() > fi + 1) {
+                    if (stripped.equals(marker)
+                            && (line.fragments().size() > fi + 1 || li < para.lines().size() - 1)) {
                         return markAsListReplacingLine(para, li, removeFragmentAtIndex(line, fi));
                     }
                 }
             }
         }
         return null;
+    }
+
+    /**
+     * Strip a marker from the start of a line, handling markers that span
+     * multiple fragments (e.g., "1." in one fragment, " text" in another).
+     * Returns null if the marker doesn't match.
+     */
+    private StyledLine stripMarkerFromLineStart(StyledLine line, String marker) {
+        List<StyledFragment> frags = new ArrayList<>(line.fragments());
+        // Build combined text with inter-fragment spaces (same logic as renderParagraph)
+        StringBuilder rawCombined = new StringBuilder();
+        StyledFragment prevFrag = null;
+        for (StyledFragment f : frags) {
+            if (f.text() == null || f.text().isEmpty()) continue;
+            if (prevFrag != null) {
+                float prevEndX = prevFrag.x() + prevFrag.width();
+                float gap = f.x() - prevEndX;
+                if (gap > 1.5f) {
+                    int numSpaces = Math.max(1, (int) Math.round(gap / 3.5f));
+                    rawCombined.append(" ".repeat(numSpaces));
+                }
+            }
+            rawCombined.append(f.text());
+            prevFrag = f;
+        }
+        String raw = rawCombined.toString();
+        int leadingWs = 0;
+        while (leadingWs < raw.length() && Character.isWhitespace(raw.charAt(leadingWs))) leadingWs++;
+        String trimmedRaw = raw.substring(leadingWs);
+        if (!trimmedRaw.startsWith(marker)) return null;
+        // Remaining text after marker
+        String remainingText = trimmedRaw.substring(marker.length()).stripLeading();
+        // Put remaining text in the first non-empty fragment, clear the rest
+        boolean firstSet = false;
+        for (int fi = 0; fi < frags.size(); fi++) {
+            StyledFragment frag = frags.get(fi);
+            if (frag.text() == null || frag.text().isEmpty()) continue;
+            if (!firstSet) {
+                frags.set(fi, new StyledFragment(remainingText, frag.fontName(), frag.fontSize(),
+                        frag.bold(), frag.italic(), frag.color(), frag.x(), frag.width()));
+                firstSet = true;
+            } else {
+                frags.set(fi, new StyledFragment("", frag.fontName(), frag.fontSize(),
+                        frag.bold(), frag.italic(), frag.color(), frag.x(), frag.width()));
+            }
+        }
+        return new StyledLine(frags, line.startX(), line.endX(), line.y());
     }
 
     private Paragraph markAsListReplacingLine(Paragraph para, int lineIndex, StyledLine modifiedLine) {

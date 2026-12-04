@@ -187,7 +187,9 @@ class GridScoreTest {
             totalScore += score;
         }
 
-        return totalScore / etalon.size();
+        double avgRowMatch = totalScore / etalon.size();
+        double precision = (double) etalon.size() / Math.max(1, generated.size());
+        return avgRowMatch * precision;
     }
 
     /**
