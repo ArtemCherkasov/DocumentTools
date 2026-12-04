@@ -276,6 +276,15 @@ public class TableInferrer {
      */
     private boolean shouldDemoteToText(List<StyledLine> lines, int[] region, List<Float> columnXs) {
         int totalRows = region[1] - region[0] + 1;
+
+        // Full-width dominant: if most rows have no column-level gap,
+        // this is multiline text with rare columns, not a table.
+        int fullWidthCount = 0;
+        for (int j = region[0]; j <= region[1]; j++) {
+            if (!hasTableStructure(lines.get(j))) fullWidthCount++;
+        }
+        if (totalRows >= 5 && fullWidthCount >= totalRows * 0.6) return true;
+
         if (totalRows > 10) return false;
 
         // Y-rhythm check: compute regularity of inter-line spacing.
@@ -609,6 +618,13 @@ public class TableInferrer {
         Skeleton skeleton = skeletonBuilder.build(tableLines, columnXs);
         if (!skeleton.valid()) {
             return List.of(buildTableBlockLegacy(tableLines, columnXs));
+        }
+
+        // Full-width dominant: if >80% of rows are full-width in the skeleton,
+        // this is multiline text with inconsistent gaps, not a real table.
+        int fullWidthCount = skeleton.fullWidthRows().size();
+        if (tableLines.size() >= 5 && fullWidthCount >= tableLines.size() * 0.8) {
+            return buildDemoteBlocks(tableLines, new int[]{0, tableLines.size() - 1}, columnXs, column);
         }
 
         // Skeleton-based 2-column demote: if logical columns == 2 and left column
