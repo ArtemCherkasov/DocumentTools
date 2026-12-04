@@ -22,6 +22,7 @@ public class TableSkeleton {
 
     private static final float X_TOLERANCE = 5.0f;
     private static final float GAP_THRESHOLD = 3.0f;
+    private static final float ROW_GAP_THRESHOLD = 15.0f;
     private static final float MIN_COLUMN_WIDTH = 15.0f;
 
     public Skeleton build(List<StyledLine> region) {
@@ -44,8 +45,10 @@ public class TableSkeleton {
             return new Skeleton(List.of(), List.of(), Set.of(), false);
         }
 
-        // Collect gap midpoints (gap >= GAP_THRESHOLD) per row
-        List<float[]> candidates = new ArrayList<>(); // {midpoint, rowIndex}
+        // Collect gap candidates: left-edge (nextStart) as primary vote.
+        // Also collect right-edge (prevEnd) values for bilateral detection.
+        List<float[]> candidates = new ArrayList<>(); // {nextStart, rowIndex}
+        List<Float> rightEdges = new ArrayList<>();
         for (int ri = 0; ri < region.size(); ri++) {
             StyledLine line = region.get(ri);
             List<StyledFragment> frags = line.fragments();
@@ -55,6 +58,7 @@ public class TableSkeleton {
                 float gap = nextStart - prevEnd;
                 if (gap >= GAP_THRESHOLD) {
                     candidates.add(new float[]{nextStart, ri});
+                    rightEdges.add(prevEnd);
                 }
             }
         }
@@ -70,33 +74,48 @@ public class TableSkeleton {
             }
         }
 
-        // Validate: support >= 2, OR matches initial boundary
+        // Validate: support >= 2, OR matches initial boundary.
+        // Bilateral clusters (right-edge values near the left-edge cluster) are
+        // "walls" — accept with lower support threshold (>= 1).
         List<Boundary> validated = new ArrayList<>();
         for (Cluster cluster : clusters) {
             float pos = cluster.median();
             int support = cluster.rowCount();
+            boolean bilateral = false;
+            for (float re : rightEdges) {
+                if (Math.abs(re - pos) <= GAP_THRESHOLD + X_TOLERANCE) {
+                    bilateral = true;
+                    break;
+                }
+            }
             boolean isInitial = false;
             for (float ib : initialBoundaries) {
                 if (Math.abs(ib - pos) <= X_TOLERANCE) { isInitial = true; break; }
             }
-            if (isInitial || (support >= 2 && cluster.spread() <= X_TOLERANCE)) {
-                validated.add(new Boundary(pos, support, isInitial));
+            boolean accepted = isInitial
+                    || (support >= 2 && cluster.spread() <= X_TOLERANCE);
+            if (accepted) {
+                validated.add(new Boundary(pos, support, isInitial, bilateral));
             }
         }
 
         // Sort by position
         validated.sort((a, b) -> Float.compare(a.pos, b.pos));
 
-        // Dependency merge: remove boundary if within 5pt of another with higher support
+        // Dependency merge: remove boundary if within 5pt of another with higher
+        // support; tie-break by bilateral (wall > single-edge).
         List<Boundary> filtered = new ArrayList<>();
         for (Boundary b : validated) {
             boolean dependent = false;
             if (!b.isInitial) {
                 for (Boundary other : validated) {
                     if (other == b) continue;
-                    if (Math.abs(other.pos - b.pos) < 5.0f && other.support > b.support) {
-                        dependent = true;
-                        break;
+                    if (Math.abs(other.pos - b.pos) < 5.0f) {
+                        if (other.support > b.support ||
+                            (other.support == b.support && other.bilateral && !b.bilateral)) {
+                            dependent = true;
+                            break;
+                        }
                     }
                 }
             }
@@ -132,14 +151,22 @@ public class TableSkeleton {
                     float prevEnd = frags.get(k).x() + frags.get(k).width();
                     float nextStart = frags.get(k + 1).x();
                     float gap = nextStart - prevEnd;
-                    if (gap >= GAP_THRESHOLD) {
-                        if (Math.abs(nextStart - gridBoundary) <= X_TOLERANCE) {
+                    if (gap >= ROW_GAP_THRESHOLD) {
+                        if (Math.abs(nextStart - gridBoundary) <= X_TOLERANCE ||
+                            Math.abs(prevEnd - gridBoundary) <= X_TOLERANCE) {
                             active = true;
                             break;
                         }
                     }
                 }
                 if (active) activeBoundaryIndices.add(gi);
+            }
+
+            // Heuristic: if a row has only 1 active boundary, it's likely a
+            // full-width row with a coincidental gap — don't split.
+            // Only applies when the grid has 3+ columns (complex tables).
+            if (activeBoundaryIndices.size() == 1 && gridColumnCount > 2) {
+                activeBoundaryIndices.clear();
             }
 
             List<SkeletonCell> cells = new ArrayList<>();
@@ -191,7 +218,7 @@ public class TableSkeleton {
         int rowCount() { return rows.size(); }
     }
 
-    private record Boundary(float pos, int support, boolean isInitial) {}
+    private record Boundary(float pos, int support, boolean isInitial, boolean bilateral) {}
 
     /**
      * Check if a boundary at the given position creates a column width that

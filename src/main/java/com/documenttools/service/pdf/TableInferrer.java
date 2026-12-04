@@ -35,6 +35,8 @@ public class TableInferrer {
     private static final float MIN_COLUMN_GAP = 15.0f;
     private static final float LINE_GAP_FACTOR = 1.5f;
     private static final int MAX_GAP_LINES = 3;
+    private static final float Y_RHYTHM_CV_THRESHOLD = 0.3f;
+    private static final boolean Y_RHYTHM_PROTECT_TABLES = true;
     private static final Pattern NUMBERED_HEADING = Pattern.compile("^\\d+(\\.\\d+)*\\.\\s");
 
     private final boolean matchEtalon;
@@ -276,6 +278,11 @@ public class TableInferrer {
         int totalRows = region[1] - region[0] + 1;
         if (totalRows > 10) return false;
 
+        // Y-rhythm check: compute regularity of inter-line spacing.
+        List<StyledLine> regionLines = new ArrayList<>();
+        for (int j = region[0]; j <= region[1]; j++) regionLines.add(lines.get(j));
+        boolean irregularYRhythm = !hasConsistentYRhythm(regionLines);
+
         boolean[] colUsed = new boolean[columnXs.size()];
         for (int j = region[0]; j <= region[1]; j++) {
             for (StyledFragment f : lines.get(j).fragments()) {
@@ -311,6 +318,16 @@ public class TableInferrer {
                 if (colsForRow >= 3) multiColRows++;
             }
             if (multiColRows >= totalRows * 0.3) return false;
+        }
+        // Y-rhythm soft signal for 2-column regions.
+        if (effectiveCols == 2) {
+            if (Y_RHYTHM_PROTECT_TABLES) {
+                // Consistent rhythm → real table, protect from demotion.
+                if (!irregularYRhythm) return false;
+            } else {
+                // Irregular rhythm → text-like, force demotion.
+                if (irregularYRhythm) return true;
+            }
         }
         return true;
     }
@@ -423,6 +440,31 @@ public class TableInferrer {
             if (Math.abs(startX - colX) <= X_TOLERANCE) return true;
         }
         return false;
+    }
+
+    /**
+     * Compute Y-rhythm regularity: coefficient of variation of inter-line Y gaps.
+     * Real tables have near-constant spacing (low CV). Justified text blocks
+     * have variable spacing (high CV). Returns true if CV < threshold.
+     * Soft signal — tables with multi-line cells can have irregular spacing.
+     */
+    boolean hasConsistentYRhythm(List<StyledLine> regionLines) {
+        if (regionLines.size() < 4) return true;
+        List<Float> gaps = new ArrayList<>();
+        for (int i = 1; i < regionLines.size(); i++) {
+            float gap = regionLines.get(i).y() - regionLines.get(i - 1).y();
+            if (gap > 0 && gap < 50) gaps.add(gap);
+        }
+        if (gaps.size() < 3) return true;
+        double mean = 0;
+        for (float g : gaps) mean += g;
+        mean /= gaps.size();
+        if (mean <= 0) return true;
+        double variance = 0;
+        for (float g : gaps) variance += (g - mean) * (g - mean);
+        variance /= gaps.size();
+        double cv = Math.sqrt(variance) / mean;
+        return cv < Y_RHYTHM_CV_THRESHOLD;
     }
 
     private float estimateSpacing(List<StyledLine> lines, int start, int end) {

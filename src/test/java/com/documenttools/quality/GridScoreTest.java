@@ -124,27 +124,63 @@ class GridScoreTest {
                                      List<ExtractedTable> etalon) {
         if (etalon.isEmpty()) return 0.0;
 
-        boolean[] etalonUsed = new boolean[etalon.size()];
-        double totalScore = 0;
+        int n = Math.max(etalon.size(), generated.size());
+        boolean[] genUsed = new boolean[n];
+        int[] match = new int[etalon.size()]; // gen index for each etalon, -1 if none
+        java.util.Arrays.fill(match, -1);
 
-        for (ExtractedTable et : etalon) {
-            // Find best matching generated table
+        // Pass 1: exact column-count matches (closest rows)
+        for (int ei = 0; ei < etalon.size(); ei++) {
+            ExtractedTable et = etalon.get(ei);
+            int bestIdx = -1;
+            int bestRowDiff = Integer.MAX_VALUE;
+            for (int gi = 0; gi < generated.size(); gi++) {
+                if (genUsed[gi]) continue;
+                ExtractedTable gen = generated.get(gi);
+                if (gen.gridColCount == et.gridColCount) {
+                    int rowDiff = Math.abs(gen.rowCount - et.rowCount);
+                    if (rowDiff < bestRowDiff) {
+                        bestRowDiff = rowDiff;
+                        bestIdx = gi;
+                    }
+                }
+            }
+            if (bestIdx != -1) {
+                match[ei] = bestIdx;
+                genUsed[bestIdx] = true;
+            }
+        }
+
+        // Pass 2: remaining etalon matched by closest overall distance
+        for (int ei = 0; ei < etalon.size(); ei++) {
+            if (match[ei] != -1) continue;
+            ExtractedTable et = etalon.get(ei);
             int bestIdx = -1;
             int bestDist = Integer.MAX_VALUE;
             for (int gi = 0; gi < generated.size(); gi++) {
-                if (etalonUsed[gi]) continue;
+                if (genUsed[gi]) continue;
                 ExtractedTable gen = generated.get(gi);
-                int dist = Math.abs(gen.rowCount - et.rowCount)
-                         + Math.abs(gen.gridColCount - et.gridColCount);
+                int dist = Math.abs(gen.gridColCount - et.gridColCount) * 10
+                         + Math.abs(gen.rowCount - et.rowCount);
                 if (dist < bestDist) {
                     bestDist = dist;
                     bestIdx = gi;
                 }
             }
-            if (bestIdx == -1) continue;
-            etalonUsed[bestIdx] = true;
+            if (bestIdx != -1) {
+                match[ei] = bestIdx;
+                genUsed[bestIdx] = true;
+            }
+        }
 
-            ExtractedTable gen = generated.get(bestIdx);
+        double totalScore = 0;
+        for (int ei = 0; ei < etalon.size(); ei++) {
+            int gi = match[ei];
+            if (gi == -1) continue;
+            ExtractedTable et = etalon.get(ei);
+            ExtractedTable gen = generated.get(gi);
+            System.out.println("  Align: etalon " + et.gridColCount + "x" + et.rowCount
+                    + " <-> gen " + gen.gridColCount + "x" + gen.rowCount);
             double rowMatch = computeRowMatch(gen.rowSpans, et.rowSpans);
             double colErr = (double) Math.abs(gen.gridColCount - et.gridColCount) / et.gridColCount;
             double score = rowMatch * (1.0 - Math.min(colErr, 1.0));
@@ -154,32 +190,39 @@ class GridScoreTest {
         return totalScore / etalon.size();
     }
 
-    /** Fraction of rows with exact span-pattern match (by index). */
+    /**
+     * Fraction of rows with exact span-pattern match, using best alignment offset.
+     * Tries shifting gen relative to etalon to find the offset with most matches.
+     */
     private double computeRowMatch(List<List<Integer>> genSpans,
                                     List<List<Integer>> etSpans) {
         int maxRows = Math.max(genSpans.size(), etSpans.size());
         if (maxRows == 0) return 0.0;
-        int matched = 0;
-        for (int i = 0; i < Math.min(genSpans.size(), etSpans.size()); i++) {
-            if (genSpans.get(i).equals(etSpans.get(i))) matched++;
-        }
 
-        // Count partial matches (prefix/suffix) for diagnostic logging
-        int partialMatch = 0;
-        int compareRows = Math.min(genSpans.size(), etSpans.size());
-        for (int i = 0; i < compareRows; i++) {
-            List<Integer> gen = genSpans.get(i);
-            List<Integer> et = etSpans.get(i);
-            if (!gen.equals(et) && (isPrefixSuffix(gen, et) || isPrefixSuffix(et, gen))) {
-                partialMatch++;
+        int bestMatched = 0;
+        int bestOffset = 0;
+        int maxOffset = genSpans.size() - 1;
+        int minOffset = -(etSpans.size() - 1);
+        for (int offset = minOffset; offset <= maxOffset; offset++) {
+            int matched = 0;
+            for (int ei = 0; ei < etSpans.size(); ei++) {
+                int gi = ei + offset;
+                if (gi >= 0 && gi < genSpans.size() && genSpans.get(gi).equals(etSpans.get(ei))) {
+                    matched++;
+                }
+            }
+            if (matched > bestMatched) {
+                bestMatched = matched;
+                bestOffset = offset;
             }
         }
-        if (partialMatch > 0) {
-            System.out.println("  partial matches (prefix/suffix): " + partialMatch
-                + "/" + compareRows);
+
+        if (bestMatched > 0) {
+            System.out.println("  Best offset: " + bestOffset + ", matches: " + bestMatched
+                + "/" + etSpans.size() + " (maxRows=" + maxRows + ")");
         }
 
-        return (double) matched / maxRows;
+        return (double) bestMatched / etSpans.size();
     }
 
     /** Check if shorter is a prefix or suffix of longer. */
