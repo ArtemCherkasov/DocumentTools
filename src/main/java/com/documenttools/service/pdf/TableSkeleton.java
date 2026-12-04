@@ -22,6 +22,7 @@ public class TableSkeleton {
 
     private static final float X_TOLERANCE = 5.0f;
     private static final float GAP_THRESHOLD = 3.0f;
+    private static final float MIN_COLUMN_WIDTH = 15.0f;
 
     public Skeleton build(List<StyledLine> region) {
         return build(region, List.of());
@@ -53,8 +54,7 @@ public class TableSkeleton {
                 float nextStart = frags.get(k + 1).x();
                 float gap = nextStart - prevEnd;
                 if (gap >= GAP_THRESHOLD) {
-                    float midpoint = (prevEnd + nextStart) / 2.0f;
-                    candidates.add(new float[]{midpoint, ri});
+                    candidates.add(new float[]{nextStart, ri});
                 }
             }
         }
@@ -79,7 +79,7 @@ public class TableSkeleton {
             for (float ib : initialBoundaries) {
                 if (Math.abs(ib - pos) <= X_TOLERANCE) { isInitial = true; break; }
             }
-            if (isInitial || support >= 2) {
+            if (isInitial || (support >= 2 && cluster.spread() <= X_TOLERANCE)) {
                 validated.add(new Boundary(pos, support, isInitial));
             }
         }
@@ -107,7 +107,8 @@ public class TableSkeleton {
         List<Float> gridX = new ArrayList<>();
         gridX.add(leftEdge);
         for (Boundary b : filtered) {
-            if (b.pos > leftEdge + X_TOLERANCE && b.pos < rightEdge - X_TOLERANCE) {
+            float prevX = gridX.get(gridX.size() - 1);
+            if (b.isInitial || (b.pos - prevX >= MIN_COLUMN_WIDTH && rightEdge - b.pos >= MIN_COLUMN_WIDTH)) {
                 gridX.add(b.pos);
             }
         }
@@ -132,8 +133,7 @@ public class TableSkeleton {
                     float nextStart = frags.get(k + 1).x();
                     float gap = nextStart - prevEnd;
                     if (gap >= GAP_THRESHOLD) {
-                        float midpoint = (prevEnd + nextStart) / 2.0f;
-                        if (Math.abs(midpoint - gridBoundary) <= X_TOLERANCE) {
+                        if (Math.abs(nextStart - gridBoundary) <= X_TOLERANCE) {
                             active = true;
                             break;
                         }
@@ -173,13 +173,16 @@ public class TableSkeleton {
     private static class Cluster {
         final List<float[]> members = new ArrayList<>();
         float minX = Float.MAX_VALUE;
+        float maxX = Float.MIN_VALUE;
         final Set<Integer> rows = new HashSet<>();
         Cluster(float[] first) { add(first); }
         void add(float[] cand) {
             members.add(cand);
             minX = Math.min(minX, cand[0]);
+            maxX = Math.max(maxX, cand[0]);
             rows.add((int) cand[1]);
         }
+        float spread() { return maxX - minX; }
         float median() {
             List<float[]> sorted = new ArrayList<>(members);
             sorted.sort((a, b) -> Float.compare(a[0], b[0]));

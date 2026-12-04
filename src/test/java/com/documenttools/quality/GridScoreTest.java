@@ -163,7 +163,42 @@ class GridScoreTest {
         for (int i = 0; i < Math.min(genSpans.size(), etSpans.size()); i++) {
             if (genSpans.get(i).equals(etSpans.get(i))) matched++;
         }
+
+        // Count partial matches (prefix/suffix) for diagnostic logging
+        int partialMatch = 0;
+        int compareRows = Math.min(genSpans.size(), etSpans.size());
+        for (int i = 0; i < compareRows; i++) {
+            List<Integer> gen = genSpans.get(i);
+            List<Integer> et = etSpans.get(i);
+            if (!gen.equals(et) && (isPrefixSuffix(gen, et) || isPrefixSuffix(et, gen))) {
+                partialMatch++;
+            }
+        }
+        if (partialMatch > 0) {
+            System.out.println("  partial matches (prefix/suffix): " + partialMatch
+                + "/" + compareRows);
+        }
+
         return (double) matched / maxRows;
+    }
+
+    /** Check if shorter is a prefix or suffix of longer. */
+    private boolean isPrefixSuffix(List<Integer> shorter, List<Integer> longer) {
+        if (shorter.size() > longer.size()) return false;
+        if (shorter.isEmpty()) return true;
+        // Prefix check
+        boolean isPrefix = true;
+        for (int i = 0; i < shorter.size(); i++) {
+            if (!shorter.get(i).equals(longer.get(i))) { isPrefix = false; break; }
+        }
+        if (isPrefix) return true;
+        // Suffix check
+        int offset = longer.size() - shorter.size();
+        boolean isSuffix = true;
+        for (int i = 0; i < shorter.size(); i++) {
+            if (!shorter.get(i).equals(longer.get(offset + i))) { isSuffix = false; break; }
+        }
+        return isSuffix;
     }
 
     private record ExtractedTable(int gridColCount, int rowCount,

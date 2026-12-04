@@ -210,7 +210,7 @@ public class TableInferrer {
                         textBuffer.clear();
                     }
                     if (!tableBuffer.isEmpty()) {
-                        result.add(buildTableBlock(tableBuffer, columnXs));
+                        result.addAll(buildTableBlock(tableBuffer, columnXs, column));
                         tableBuffer.clear();
                     }
                     result.addAll(demoteBlocks.get(j));
@@ -225,13 +225,13 @@ public class TableInferrer {
                 tableBuffer.add(lines.get(j));
             } else {
                 if (!tableBuffer.isEmpty()) {
-                    result.add(buildTableBlock(tableBuffer, columnXs));
+                    result.addAll(buildTableBlock(tableBuffer, columnXs, column));
                     tableBuffer.clear();
                 }
                 textBuffer.add(lines.get(j));
             }
         }
-        if (!tableBuffer.isEmpty()) result.add(buildTableBlock(tableBuffer, columnXs));
+        if (!tableBuffer.isEmpty()) result.addAll(buildTableBlock(tableBuffer, columnXs, column));
         if (!textBuffer.isEmpty()) result.addAll(linesToTextBlocks(textBuffer, column));
 
         return result;
@@ -563,10 +563,21 @@ public class TableInferrer {
 
     private final TableSkeleton skeletonBuilder = new TableSkeleton();
 
-    private ContentBlock.TableBlock buildTableBlock(List<StyledLine> tableLines, List<Float> columnXs) {
+    private List<ContentBlock> buildTableBlock(List<StyledLine> tableLines, List<Float> columnXs, ColumnRegion column) {
         Skeleton skeleton = skeletonBuilder.build(tableLines, columnXs);
         if (!skeleton.valid()) {
-            return buildTableBlockLegacy(tableLines, columnXs);
+            return List.of(buildTableBlockLegacy(tableLines, columnXs));
+        }
+
+        // Skeleton-based 2-column demote: if logical columns == 2 and left column
+        // is paragraph-like (multi-word), demote to text blocks.
+        int logicalCols = skeleton.rows().stream()
+                .mapToInt(r -> r.spans().size()).max().orElse(0);
+        if (logicalCols == 2) {
+            double leftMultiWord = computeLeftMultiWordFraction(tableLines, skeleton);
+            if (leftMultiWord > 0.5) {
+                return buildDemoteBlocks(tableLines, new int[]{0, tableLines.size() - 1}, columnXs, column);
+            }
         }
 
         List<Float> gridX = skeleton.gridX();
@@ -590,7 +601,7 @@ public class TableInferrer {
         // the same column in the previous row has text
         detectVMerge(rows);
 
-        return new ContentBlock.TableBlock(new TableData(rows, columnWidths, gridColumnCount));
+        return List.of(new ContentBlock.TableBlock(new TableData(rows, columnWidths, gridColumnCount)));
     }
 
     /**
