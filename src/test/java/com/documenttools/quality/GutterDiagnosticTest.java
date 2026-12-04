@@ -12,6 +12,7 @@ import com.documenttools.service.pdf.layout.PageMarginsDetector;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 
 import java.nio.file.Files;
@@ -22,6 +23,7 @@ import java.util.Map;
 import java.util.TreeMap;
 
 /** TEMPORARY diagnostic: gap-channel analysis for two-column text pages. */
+@Disabled
 class GutterDiagnosticTest {
 
     @Test

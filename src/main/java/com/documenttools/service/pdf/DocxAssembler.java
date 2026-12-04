@@ -275,10 +275,10 @@ public class DocxAssembler {
                     p.setNumID(ref.numId());
                     // Compute visual nesting level from indentation thresholds
                     int visualLevel;
-                    if (indentPt < 7) visualLevel = 0;
-                    else if (indentPt < 15) visualLevel = 1;
-                    else if (indentPt < 40) visualLevel = 2;
-                    else if (indentPt < 60) visualLevel = 3;
+                    if (indentPt < 3) visualLevel = 0;
+                    else if (indentPt < 12) visualLevel = 1;
+                    else if (indentPt < 28) visualLevel = 2;
+                    else if (indentPt < 55) visualLevel = 3;
                     else if (indentPt < 200) visualLevel = 4;
                     else visualLevel = 5;
                     int finalIlvl = Math.max(ref.ilvl(), visualLevel);

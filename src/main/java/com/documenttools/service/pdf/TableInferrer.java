@@ -201,32 +201,6 @@ public class TableInferrer {
             for (int j = region[0]; j <= region[1]; j++) inDemote[j] = true;
         }
 
-        // TEMP-DEBUG: classification of regions
-        {
-            StringBuilder dbg = new StringBuilder();
-            dbg.append("DBG inferTablesAndText: lines=").append(lines.size())
-               .append(" tables=").append(tableRegions.size())
-               .append(" demotes=").append(demoteRegions.size());
-            for (int[] r : demoteRegions) {
-                List<StyledFragment> fr = lines.get(r[0]).fragments();
-                String t = fr.isEmpty() ? "" : fr.get(0).text();
-                dbg.append(" demote[y=").append(lines.get(r[0]).y()).append(" n=")
-                   .append(r[1] - r[0] + 1).append(" first=")
-                   .append(t, 0, Math.min(18, t.length())).append("]");
-            }
-            List<StyledLine> tb = new ArrayList<>();
-            for (int j = 0; j < lines.size(); j++) {
-                if (!inTable[j] && !inDemote[j]) tb.add(lines.get(j));
-            }
-            dbg.append(" textLines=").append(tb.size());
-            if (!tb.isEmpty()) {
-                List<StyledFragment> fr = tb.get(0).fragments();
-                String t = fr.isEmpty() ? "" : fr.get(0).text();
-                dbg.append(" textFirst=").append(t, 0, Math.min(18, t.length()));
-            }
-            System.out.println(dbg);
-        }
-
         // Pre-compute demote blocks for each region
         Map<Integer, List<ContentBlock>> demoteBlocks = new HashMap<>();
         for (int[] region : demoteRegions) {

@@ -23,6 +23,8 @@ import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.math.BigInteger;
+
 /**
  * TextScoreTest — normalized text comparison between the generated DOCX and
  * the etalon. SequenceMatcher (faithful Java port of Python difflib, incl.
@@ -96,6 +98,38 @@ class TextScoreTest {
         int count4 = ilvlDist.getOrDefault(4, 0);
         assertTrue(count4 >= 20,
                 "ilvl=4 count should be >= 20, got " + count4);
+    }
+
+    @Test
+    void ilvlDistributionAcceptanceCriteria() throws Exception {
+        Path projectRoot = Path.of("").toAbsolutePath();
+        byte[] pdf = Files.readAllBytes(projectRoot.resolve("tmp/from.pdf"));
+        WordService service = new WordService();
+        byte[] generated = service.convertPdfToWord(pdf);
+
+        int numPrCount = 0;
+        Map<Integer, Integer> ilvlDist = new HashMap<>();
+        try (XWPFDocument docx = new XWPFDocument(new ByteArrayInputStream(generated))) {
+            for (IBodyElement el : docx.getBodyElements()) {
+                if (el instanceof XWPFParagraph p) {
+                    var ctP = p.getCTP();
+                    if (ctP.isSetPPr() && ctP.getPPr().isSetNumPr()) {
+                        numPrCount++;
+                        var numPr = ctP.getPPr().getNumPr();
+                        int ilvl = numPr.isSetIlvl() ? numPr.getIlvl().getVal().intValue() : 0;
+                        ilvlDist.merge(ilvl, 1, Integer::sum);
+                    }
+                }
+            }
+        }
+        System.out.println("numPr count: " + numPrCount);
+        System.out.println("ilvl distribution: " + ilvlDist);
+
+        assertTrue(numPrCount >= 250 && numPrCount <= 258,
+                "numPr count should be in [250, 258], got " + numPrCount);
+        int count0 = ilvlDist.getOrDefault(0, 0);
+        assertTrue(count0 <= 130,
+                "ilvl=0 count should be <= 130, got " + count0);
     }
 
     /** Count body and table-cell paragraphs containing a run of >10 spaces. */

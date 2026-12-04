@@ -47,6 +47,10 @@ public class ListDetector {
     public static String stripLeadingMarker(String text) {
         if (text == null || text.isEmpty()) return null;
         String stripped = text.stripLeading();
+        // Table-cell-only markers (not used in paragraph list detection)
+        if (stripped.startsWith("\u00AB")) {
+            return stripped.substring(1).stripLeading();
+        }
         for (String marker : STARTS_WITH_MARKERS) {
             if (stripped.startsWith(marker)) {
                 return stripped.substring(marker.length()).stripLeading();
@@ -72,7 +76,7 @@ public class ListDetector {
             Paragraph para = paragraphs.get(i);
             if (isNumberedCandidate[i]) {
                 boolean hasConsecutive = false;
-                for (int w = 1; w <= 10 && !hasConsecutive; w++) {
+                for (int w = 1; w <= 8 && !hasConsecutive; w++) {
                     if (i - w >= 0 && isNumberedCandidate[i - w]) hasConsecutive = true;
                     if (i + w < paragraphs.size() && isNumberedCandidate[i + w]) hasConsecutive = true;
                 }
