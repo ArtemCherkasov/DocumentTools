@@ -285,7 +285,8 @@ public class DocxAssembler {
                         && !prevLast.endsWith(" ")
                         && !prevLast.endsWith("-")
                         && nextFirst != null && !nextFirst.isEmpty()
-                        && !isPunctuationOrBracket(nextFirst.charAt(0));
+                        && (!isPunctuationOrBracket(nextFirst.charAt(0))
+                            || (prevLast.endsWith(")") && nextFirst.charAt(0) == '('));
                 if (needsSpace) {
                     XWPFRun sp = p.createRun();
                     sp.setText(" ");

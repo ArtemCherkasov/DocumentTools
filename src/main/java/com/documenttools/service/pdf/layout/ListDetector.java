@@ -70,14 +70,42 @@ public class ListDetector {
         for (int i = 0; i < paragraphs.size(); i++) {
             Paragraph para = paragraphs.get(i);
             if (isNumberedCandidate[i]) {
-                boolean hasConsecutive = (i > 0 && isNumberedCandidate[i - 1]) ||
-                                         (i < paragraphs.size() - 1 && isNumberedCandidate[i + 1]);
-                result.add(detectList(para, hasConsecutive));
+                boolean hasConsecutive = false;
+                for (int w = 1; w <= 3 && !hasConsecutive; w++) {
+                    if (i - w >= 0 && isNumberedCandidate[i - w]) hasConsecutive = true;
+                    if (i + w < paragraphs.size() && isNumberedCandidate[i + w]) hasConsecutive = true;
+                }
+                boolean isMultiLevel = isMultiLevelNumbered(para);
+                result.add(detectList(para, hasConsecutive || isMultiLevel));
             } else {
                 result.add(detectList(para, false));
             }
         }
         return result;
+    }
+
+    /**
+     * Check if the paragraph starts with a multi-level numbered pattern
+     * like "15.1." or "4.1." (has at least one dot-separated level prefix).
+     */
+    private boolean isMultiLevelNumbered(Paragraph para) {
+        if (para.lines().isEmpty()) return false;
+        StyledLine firstLine = para.lines().get(0);
+        if (firstLine.fragments().isEmpty()) return false;
+        for (StyledFragment f : firstLine.fragments()) {
+            String t = f.text();
+            if (t != null && !t.isEmpty()) {
+                String trimmed = t.stripLeading();
+                Matcher m = NUMBERED_PATTERN.matcher(trimmed);
+                if (m.find()) {
+                    String matched = m.group().strip();
+                    String numPart = matched.replaceAll("[.\\s]+$", "");
+                    return numPart.contains(".");
+                }
+                return false;
+            }
+        }
+        return false;
     }
 
     private boolean matchesNumberedPattern(Paragraph para) {

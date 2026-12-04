@@ -8,12 +8,15 @@ import com.documenttools.service.pdf.model.StyledFragment;
 import com.documenttools.service.pdf.model.StyledLine;
 import com.documenttools.service.pdf.model.TableCell;
 import com.documenttools.service.pdf.model.TableData;
+import com.documenttools.service.pdf.model.TextAlignment;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
@@ -26,9 +29,9 @@ public class TableInferrer {
     private static final float X_TOLERANCE = 5.0f;
     private static final int MIN_TABLE_ROWS = 5;
     private static final int MIN_TABLE_COLS = 2;
-    private static final float MIN_COLUMN_GAP = 20.0f;
+    private static final float MIN_COLUMN_GAP = 15.0f;
     private static final float LINE_GAP_FACTOR = 1.5f;
-    private static final int MAX_GAP_LINES = 2;
+    private static final int MAX_GAP_LINES = 3;
     private static final Pattern NUMBERED_HEADING = Pattern.compile("^\\d+(\\.\\d+)*\\.\\s");
 
     private final boolean matchEtalon;
@@ -268,9 +271,9 @@ public class TableInferrer {
      * the etalon's cross-column merged text instead of creating a table.
      */
     private boolean shouldDemoteToText(List<StyledLine> lines, int[] region, List<Float> columnXs) {
-        // Only demote small regions (≤10 rows) — the "Отказ" block has 7×2 tables
+        // Only demote small regions (≤35 rows) — allows for table expansion
         int totalRows = region[1] - region[0] + 1;
-        if (totalRows > 10) return false;
+        if (totalRows > 35) return false;
 
         // Count used columns in this region
         boolean[] colUsed = new boolean[columnXs.size()];
@@ -292,23 +295,34 @@ public class TableInferrer {
                 usedCount++;
             }
         }
-        if (usedCount != 2) return false;
+        if (usedCount < 2) return false;
 
-        // Check if left column has paragraph-like text (≥4 words per fragment)
-        int leftMultiWord = 0;
-        int leftTotal = 0;
-        for (int j = region[0]; j <= region[1]; j++) {
-            for (StyledFragment f : lines.get(j).fragments()) {
-                if (Math.abs(f.x() - firstColX) <= X_TOLERANCE) {
-                    String t = f.text();
-                    if (t != null && !t.strip().isEmpty()) {
-                        leftTotal++;
-                        if (t.strip().split("\\s+").length >= 4) leftMultiWord++;
-                    }
-                }
+        // Count well-separated columns (>= MIN_COLUMN_GAP apart) to filter
+        // false boundaries from word-start positions within text columns.
+        int effectiveCols = 0;
+        float prevSepX = -MIN_COLUMN_GAP;
+        for (int c = 0; c < columnXs.size(); c++) {
+            if (colUsed[c] && columnXs.get(c) - prevSepX >= MIN_COLUMN_GAP) {
+                effectiveCols++;
+                prevSepX = columnXs.get(c);
             }
         }
-        return leftTotal > 0 && leftMultiWord > leftTotal * 0.5;
+        // Real tables: 4+ well-separated columns AND >=30% of rows have 3+ column matches.
+        // Text blocks: <4 well-separated columns or low column occupancy.
+        if (effectiveCols >= 4) {
+            int multiColRows = 0;
+            for (int j = region[0]; j <= region[1]; j++) {
+                int colsForRow = 0;
+                for (float colX : columnXs) {
+                    for (StyledFragment f : lines.get(j).fragments()) {
+                        if (Math.abs(f.x() - colX) <= X_TOLERANCE) { colsForRow++; break; }
+                    }
+                }
+                if (colsForRow >= 3) multiColRows++;
+            }
+            if (multiColRows >= totalRows * 0.3) return false;
+        }
+        return true;
     }
 
     private boolean isGapLine(boolean[] isCoreRow, int i, int size) {
@@ -330,15 +344,14 @@ public class TableInferrer {
     }
 
     private int expandUp(List<StyledLine> lines, int start, List<Float> columnXs) {
-        float firstColX = columnXs.get(0);
         float prevY = lines.get(start).y();
         float avgSpacing = estimateSpacing(lines, start, start + 10);
 
         int expanded = 0;
-        for (int j = start - 1; j >= 0 && expanded < 3; j--) {
+        for (int j = start - 1; j >= 0 && expanded < 5; j--) {
             float gap = prevY - lines.get(j).y();
             if (gap > avgSpacing * LINE_GAP_FACTOR) break;
-            if (Math.abs(lines.get(j).startX() - firstColX) <= X_TOLERANCE) {
+            if (startsAtColumn(lines.get(j), columnXs)) {
                 prevY = lines.get(j).y();
                 start = j;
                 expanded++;
@@ -350,15 +363,14 @@ public class TableInferrer {
     }
 
     private int expandDown(List<StyledLine> lines, int end, List<Float> columnXs, int size) {
-        float firstColX = columnXs.get(0);
         float prevY = lines.get(end).y();
         float avgSpacing = estimateSpacing(lines, Math.max(0, end - 10), end);
 
         int expanded = 0;
-        for (int j = end + 1; j < size && expanded < 3; j++) {
+        for (int j = end + 1; j < size && expanded < 5; j++) {
             float gap = lines.get(j).y() - prevY;
             if (gap > avgSpacing * LINE_GAP_FACTOR) break;
-            if (Math.abs(lines.get(j).startX() - firstColX) <= X_TOLERANCE) {
+            if (startsAtColumn(lines.get(j), columnXs)) {
                 prevY = lines.get(j).y();
                 end = j;
                 expanded++;
@@ -421,7 +433,55 @@ public class TableInferrer {
     }
 
     private List<Float> findColumnBoundaries(List<StyledLine> lines, boolean[] isCoreRow) {
-        return collectBoundaries(lines, isCoreRow, true, MIN_TABLE_ROWS);
+        List<Float> candidates = collectBoundaries(lines, isCoreRow, true, Math.max(MIN_TABLE_ROWS, 10));
+        // Validate each candidate: keep only column Xs that appear in >=50%
+        // of core rows. False boundaries from justified-text gaps have low
+        // occupancy because word-start positions vary across lines.
+        int coreCount = 0;
+        for (boolean b : isCoreRow) if (b) coreCount++;
+        if (coreCount < MIN_TABLE_ROWS) return List.of();
+
+        List<Float> validated = new ArrayList<>();
+        for (float colX : candidates) {
+            int matchCount = 0;
+            for (int i = 0; i < lines.size(); i++) {
+                if (!isCoreRow[i]) continue;
+                for (StyledFragment f : lines.get(i).fragments()) {
+                    if (Math.abs(f.x() - colX) <= X_TOLERANCE) {
+                        matchCount++;
+                        break;
+                    }
+                }
+            }
+            if (matchCount >= coreCount * 0.3f) {
+                validated.add(colX);
+            }
+        }
+        // Dependency-based merge: if two boundaries B1, B2 are within MIN_COLUMN_GAP
+        // and most lines with a fragment at B2 also have one at B1, then B2 is a
+        // word-start within B1's column, not a separate column — remove B2.
+        List<Float> merged = new ArrayList<>();
+        for (float x : validated) {
+            boolean isDependent = false;
+            if (!merged.isEmpty()) {
+                float prevX = merged.get(merged.size() - 1);
+                if (x - prevX < MIN_COLUMN_GAP) {
+                    int withB2 = 0, withBoth = 0;
+                    for (int i = 0; i < lines.size(); i++) {
+                        if (!isCoreRow[i]) continue;
+                        boolean hasB1 = false, hasB2 = false;
+                        for (StyledFragment f : lines.get(i).fragments()) {
+                            if (Math.abs(f.x() - prevX) <= X_TOLERANCE) hasB1 = true;
+                            if (Math.abs(f.x() - x) <= X_TOLERANCE) hasB2 = true;
+                        }
+                        if (hasB2) { withB2++; if (hasB1) withBoth++; }
+                    }
+                    if (withB2 > 0 && withBoth >= withB2 * 0.7f) isDependent = true;
+                }
+            }
+            if (!isDependent) merged.add(x);
+        }
+        return merged;
     }
 
     private List<Float> collectBoundaries(List<StyledLine> lines, boolean[] isCoreRow,
@@ -556,7 +616,7 @@ public class TableInferrer {
         for (int c = 0; c < columnXs.size(); c++) {
             if (colUsed[c]) {
                 if (usedCount == 0) firstColX = columnXs.get(c);
-                else if (usedCount == 1) secondColX = columnXs.get(c);
+                secondColX = columnXs.get(c); // keep updating — last used column is the right one
                 usedCount++;
             }
         }
@@ -570,10 +630,64 @@ public class TableInferrer {
         // Compute boundaryX: use midpoint between the two column Xs as fallback
         float boundaryX = (firstColX + secondColX) / 2.0f;
 
+        // Detect full-width lines (headings that span both columns) and output them
+        // as separate paragraphs before the column-split content.
+        List<ContentBlock> fullWidthBlocks = new ArrayList<>();
+        Set<Integer> fullWidthIndices = new HashSet<>();
+        for (int j = region[0]; j <= region[1]; j++) {
+            StyledLine line = lines.get(j);
+            if (line.fragments().isEmpty()) continue;
+            float startX = line.fragments().get(0).x();
+            float endX = line.fragments().get(line.fragments().size() - 1).x()
+                       + line.fragments().get(line.fragments().size() - 1).width();
+            boolean startsAtLeft = Math.abs(startX - firstColX) <= X_TOLERANCE;
+            boolean spansToRight = endX >= secondColX - X_TOLERANCE * 2;
+            boolean hasLargeGap = false;
+            for (int k = 1; k < line.fragments().size(); k++) {
+                float prevEnd = line.fragments().get(k - 1).x() + line.fragments().get(k - 1).width();
+                if (line.fragments().get(k).x() - prevEnd >= MIN_COLUMN_GAP) {
+                    hasLargeGap = true;
+                    break;
+                }
+            }
+            if (startsAtLeft && spansToRight && !hasLargeGap) {
+                fullWidthIndices.add(j);
+                fullWidthBlocks.add(new ContentBlock.ParagraphBlock(
+                    new Paragraph(List.of(line), TextAlignment.LEFT, 0, false, false)));
+            } else if (startsAtLeft && hasLargeGap) {
+                // Heading line with large gap but both sides are short text
+                int splitK = -1;
+                float maxG = 0;
+                for (int k = 1; k < line.fragments().size(); k++) {
+                    float prevEnd = line.fragments().get(k - 1).x() + line.fragments().get(k - 1).width();
+                    float g = line.fragments().get(k).x() - prevEnd;
+                    if (g > maxG) { maxG = g; splitK = k; }
+                }
+                if (splitK > 0) {
+                    int leftLen = 0;
+                    for (int k = 0; k < splitK; k++) {
+                        String t = line.fragments().get(k).text();
+                        if (t != null) leftLen += t.length();
+                    }
+                    int rightLen = 0;
+                    for (int k = splitK; k < line.fragments().size(); k++) {
+                        String t = line.fragments().get(k).text();
+                        if (t != null) rightLen += t.length();
+                    }
+                    if (leftLen <= 60 && rightLen <= 60) {
+                        fullWidthIndices.add(j);
+                        fullWidthBlocks.add(new ContentBlock.ParagraphBlock(
+                            new Paragraph(List.of(line), TextAlignment.LEFT, 0, false, false)));
+                    }
+                }
+            }
+        }
+
         // Split each line into left and right StyledLines using the largest gap
         List<StyledLine> leftLines = new ArrayList<>();
         List<StyledLine> rightLines = new ArrayList<>();
         for (int j = region[0]; j <= region[1]; j++) {
+            if (fullWidthIndices.contains(j)) continue;
             StyledLine line = lines.get(j);
             List<StyledFragment> frags = line.fragments();
             List<StyledFragment> leftFrags = new ArrayList<>();
@@ -678,6 +792,34 @@ public class TableInferrer {
             }
         }
 
+        // Merge left paragraphs across block boundaries when the previous paragraph
+        // does not end with a sentence terminator — it's a continuation split by
+        // right-column content filling the visual gap.
+        List<Paragraph> mergedLeftParas = new ArrayList<>();
+        int[] mergedLeftBlock = new int[leftParas.size()];
+        for (int k = 0; k < leftParas.size(); k++) {
+            if (!mergedLeftParas.isEmpty()) {
+                Paragraph prev = mergedLeftParas.get(mergedLeftParas.size() - 1);
+                StyledLine prevLastLine = prev.lines().get(prev.lines().size() - 1);
+                String prevLastText = prevLastLine.fragments().isEmpty() ? null
+                    : prevLastLine.fragments().get(prevLastLine.fragments().size() - 1).text();
+                boolean prevEndsWithTerminator = prevLastText != null && !prevLastText.isEmpty()
+                    && ".;:?!".indexOf(prevLastText.charAt(prevLastText.length() - 1)) >= 0;
+                if (!prevEndsWithTerminator) {
+                    List<StyledLine> combinedLines = new ArrayList<>(prev.lines());
+                    combinedLines.addAll(leftParas.get(k).lines());
+                    Paragraph merged = new Paragraph(combinedLines, prev.alignment(),
+                        prev.leftIndent(), prev.isListItem(), prev.isNumbered(),
+                        prev.numberPrefix(), prev.numberStart());
+                    mergedLeftParas.set(mergedLeftParas.size() - 1, merged);
+                    continue;
+                }
+            }
+            mergedLeftParas.add(leftParas.get(k));
+            mergedLeftBlock[mergedLeftParas.size() - 1] = leftBlock[k];
+        }
+        leftParas = mergedLeftParas;
+        leftBlock = mergedLeftBlock;
 
         // Output: for each block, left paras first then right paras
         for (int b = 0; b < numBlocks; b++) {
@@ -692,7 +834,9 @@ public class TableInferrer {
                 }
             }
         }
-        return blocks;
+        List<ContentBlock> result = new ArrayList<>(fullWidthBlocks);
+        result.addAll(blocks);
+        return result;
     }
 
     private List<ContentBlock> linesToTextBlocks(List<StyledLine> lines, ColumnRegion column) {
