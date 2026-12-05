@@ -114,7 +114,7 @@ public class PageLayoutAnalyzer {
             if (lines.isEmpty()) continue;
 
             List<ContentBlock> blocks = tableInferrer.inferTablesAndText(lines, col);
-            blocks = splitBlocksWithMidMarkers(blocks);
+            blocks = MarkerSplitter.splitBlocksAtMidMarkers(blocks);
             // Detect lists in batch (all paragraphs together for consecutive-numbered guard)
             List<Paragraph> allParas = new ArrayList<>();
             List<Integer> paraIndices = new ArrayList<>();
@@ -134,73 +134,6 @@ public class PageLayoutAnalyzer {
         }
 
         return new AnalyzedPage(pageIndex, margins, headerLines, footerLines, content);
-    }
-
-    /**
-     * Scan content blocks for paragraphs with a bullet marker in the middle of
-     * their combined text. Split such paragraphs into two so ListDetector can
-     * detect and strip the leading marker on the second part.
-     */
-    private List<ContentBlock> splitBlocksWithMidMarkers(List<ContentBlock> blocks) {
-        String[] bulletMarkers = {"\u2022", "\u25A0", "\u2023", "\u00B7", "\u25CB"};
-        List<ContentBlock> result = new ArrayList<>();
-        for (ContentBlock block : blocks) {
-            if (!(block instanceof ContentBlock.ParagraphBlock pb)) {
-                result.add(block);
-                continue;
-            }
-            Paragraph para = pb.paragraph();
-            StringBuilder sb = new StringBuilder();
-            for (StyledLine sl : para.lines()) {
-                for (StyledFragment f : sl.fragments()) {
-                    if (f.text() != null) sb.append(f.text());
-                }
-            }
-            String combined = sb.toString().stripLeading();
-
-            int markerIdx = -1;
-            String markerStr = null;
-            for (String m : bulletMarkers) {
-                int idx = combined.indexOf(m, 1);
-                if (idx > 0 && (markerIdx < 0 || idx < markerIdx)) {
-                    markerIdx = idx;
-                    markerStr = m;
-                }
-            }
-
-            if (markerIdx < 0) {
-                result.add(block);
-                continue;
-            }
-
-            String beforeText = combined.substring(0, markerIdx).stripTrailing();
-            String afterText = combined.substring(markerIdx + markerStr.length()).stripLeading();
-            StyledLine firstLine = para.lines().get(0);
-            StyledFragment firstFrag = firstLine.fragments().get(0);
-
-            if (!beforeText.isEmpty()) {
-                StyledFragment beforeFrag = new StyledFragment(
-                        beforeText, firstFrag.fontName(), firstFrag.fontSize(),
-                        firstFrag.bold(), firstFrag.italic(), firstFrag.color(),
-                        firstFrag.x(), firstFrag.width());
-                StyledLine beforeLine = new StyledLine(List.of(beforeFrag),
-                        firstLine.startX(), firstLine.endX(), firstLine.y());
-                result.add(new ContentBlock.ParagraphBlock(
-                        new Paragraph(List.of(beforeLine), para.alignment(), 0, false, false)));
-            }
-            if (!afterText.isEmpty()) {
-                String withMarker = markerStr + " " + afterText;
-                StyledFragment afterFrag = new StyledFragment(
-                        withMarker, firstFrag.fontName(), firstFrag.fontSize(),
-                        firstFrag.bold(), firstFrag.italic(), firstFrag.color(),
-                        firstFrag.x(), firstFrag.width());
-                StyledLine afterLine = new StyledLine(List.of(afterFrag),
-                        firstLine.startX(), firstLine.endX(), firstLine.y());
-                result.add(new ContentBlock.ParagraphBlock(
-                        new Paragraph(List.of(afterLine), para.alignment(), 0, false, false)));
-            }
-        }
-        return result;
     }
 
 }

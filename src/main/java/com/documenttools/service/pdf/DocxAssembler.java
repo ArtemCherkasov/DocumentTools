@@ -11,6 +11,7 @@ import com.documenttools.service.pdf.model.StyledLine;
 import com.documenttools.service.pdf.model.TableData;
 import com.documenttools.service.pdf.model.TextAlignment;
 import com.documenttools.service.pdf.layout.ListDetector;
+import com.documenttools.service.pdf.layout.MarkerSplitter;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.apache.poi.xwpf.model.XWPFHeaderFooterPolicy;
@@ -681,7 +682,7 @@ public class DocxAssembler {
                         } catch (Exception ignored) {}
                     } else {
                         // Check for marker in the MIDDLE of cell text (from fragment concatenation)
-                        int[] midMarker = ListDetector.findMidCellMarker(cellText);
+                        int[] midMarker = MarkerSplitter.findMidCellMarker(cellText);
                         if (midMarker != null) {
                             String strippedCell = cellText.stripLeading();
                             String beforeText = strippedCell.substring(0, midMarker[0]).stripTrailing();
