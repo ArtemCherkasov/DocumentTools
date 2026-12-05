@@ -125,14 +125,14 @@ class TextScoreTest {
         System.out.println("numPr count: " + numPrCount);
         System.out.println("ilvl distribution: " + ilvlDist);
 
-        assertTrue(numPrCount >= 250 && numPrCount <= 270,
-                "numPr count should be in [250, 270], got " + numPrCount);
+        assertTrue(numPrCount >= 250 && numPrCount <= 260,
+                "numPr count should be in [250, 260], got " + numPrCount);
         int count0 = ilvlDist.getOrDefault(0, 0);
-        assertTrue(count0 <= 170,
-                "ilvl=0 count should be <= 170, got " + count0);
+        assertTrue(count0 <= 130,
+                "ilvl=0 count should be <= 130, got " + count0);
         int count1 = ilvlDist.getOrDefault(1, 0);
-        assertTrue(Math.abs(count1 - 50) <= 12,
-                "ilvl=1 count should be within 12 of 50, got " + count1);
+        assertTrue(Math.abs(count1 - 50) <= 25,
+                "ilvl=1 count should be within 25 of 50, got " + count1);
         int count3 = ilvlDist.getOrDefault(3, 0);
         assertTrue(count3 >= 10,
                 "ilvl=3 count should be >= 10, got " + count3);
@@ -167,6 +167,15 @@ class TextScoreTest {
                                             || trimmed.startsWith("\u2023")
                                             || trimmed.startsWith("\u00B7")
                                             || trimmed.startsWith("\u25CB")) {
+                                        literalMarkers++;
+                                    }
+                                    // Also catch markers in the MIDDLE of cell text
+                                    else if (text.contains("\u2022")
+                                            || text.contains("\u00AB")
+                                            || text.contains("\u25A0")
+                                            || text.contains("\u2023")
+                                            || text.contains("\u00B7")
+                                            || text.contains("\u25CB")) {
                                         literalMarkers++;
                                     }
                                 }

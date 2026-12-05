@@ -882,7 +882,7 @@ public class TableInferrer {
                 List<StyledFragment> rstripped = new ArrayList<>();
                 for (StyledFragment f : line.fragments()) rstripped.add(rstripFragment(f));
                 StyledLine rsLine = new StyledLine(rstripped, line.startX(), line.endX(), line.y());
-                fullWidthBlocks.add(new ContentBlock.ParagraphBlock(
+                fullWidthBlocks.addAll(splitParagraphBlockAtMarker(
                     new Paragraph(List.of(rsLine), TextAlignment.LEFT, 0, false, false)));
             } else if (startsAtLeft && hasLargeGap) {
                 // Heading line with large gap but both sides are short text
@@ -909,7 +909,7 @@ public class TableInferrer {
                         List<StyledFragment> rstripped = new ArrayList<>();
                         for (StyledFragment f : line.fragments()) rstripped.add(rstripFragment(f));
                         StyledLine rsLine = new StyledLine(rstripped, line.startX(), line.endX(), line.y());
-                        fullWidthBlocks.add(new ContentBlock.ParagraphBlock(
+                        fullWidthBlocks.addAll(splitParagraphBlockAtMarker(
                             new Paragraph(List.of(rsLine), TextAlignment.LEFT, 0, false, false)));
                     }
                 }
@@ -1085,6 +1085,7 @@ public class TableInferrer {
 
     private List<ContentBlock> linesToTextBlocks(List<StyledLine> lines, ColumnRegion column) {
         List<StyledLine> cleanLines = rstripLines(lines);
+        cleanLines = splitLinesAtMidMarkers(cleanLines);
         List<ContentBlock> split = tryAlignedGutterSplit(cleanLines, column);
         if (split != null) return split;
 
@@ -1095,6 +1096,63 @@ public class TableInferrer {
             blocks.add(new ContentBlock.ParagraphBlock(p));
         }
         return blocks;
+    }
+
+    /**
+     * Split lines that contain a bullet marker in the middle of their combined text.
+     * This prevents gutter-stitched lines (where a bullet from a second column
+     * item ends up mid-text) from being rendered as a single paragraph with
+     * a literal marker. After splitting, ParagraphMerger sees the marker at
+     * the start of the second line and creates a paragraph break.
+     */
+    private List<StyledLine> splitLinesAtMidMarkers(List<StyledLine> lines) {
+        String[] bulletMarkers = {"\u2022", "\u25A0", "\u2023", "\u00B7", "\u25CB"};
+        List<StyledLine> result = new ArrayList<>();
+        for (StyledLine line : lines) {
+            StringBuilder sb = new StringBuilder();
+            for (StyledFragment f : line.fragments()) {
+                if (f.text() != null) sb.append(f.text());
+            }
+            String combined = sb.toString().stripLeading();
+
+            int markerIdx = -1;
+            String markerStr = null;
+            for (String m : bulletMarkers) {
+                int idx = combined.indexOf(m, 1);
+                if (idx > 0 && (markerIdx < 0 || idx < markerIdx)) {
+                    markerIdx = idx;
+                    markerStr = m;
+                }
+            }
+
+            if (markerIdx < 0) {
+                result.add(line);
+                continue;
+            }
+
+            String beforeText = combined.substring(0, markerIdx).stripTrailing();
+            String afterText = combined.substring(markerIdx + markerStr.length()).stripLeading();
+            StyledFragment firstFrag = line.fragments().get(0);
+
+            if (!beforeText.isEmpty()) {
+                StyledFragment beforeFrag = new StyledFragment(
+                        beforeText, firstFrag.fontName(), firstFrag.fontSize(),
+                        firstFrag.bold(), firstFrag.italic(), firstFrag.color(),
+                        firstFrag.x(), firstFrag.width());
+                result.add(new StyledLine(List.of(beforeFrag),
+                        line.startX(), line.endX(), line.y()));
+            }
+            if (!afterText.isEmpty()) {
+                String withMarker = markerStr + " " + afterText;
+                StyledFragment afterFrag = new StyledFragment(
+                        withMarker, firstFrag.fontName(), firstFrag.fontSize(),
+                        firstFrag.bold(), firstFrag.italic(), firstFrag.color(),
+                        firstFrag.x(), firstFrag.width());
+                result.add(new StyledLine(List.of(afterFrag),
+                        line.startX(), line.endX(), line.y()));
+            }
+        }
+        return result;
     }
 
     /**
@@ -1215,8 +1273,7 @@ public class TableInferrer {
             result.add(new ContentBlock.ParagraphBlock(p));
         }
         for (StyledLine ml : middleLines) {
-            result.add(new ContentBlock.ParagraphBlock(
-                    new Paragraph(List.of(ml), TextAlignment.LEFT, 0, false, false)));
+            result.addAll(splitMiddleLineAtMarker(ml));
         }
         for (Paragraph p : merger.merge(rightLines, rightCol)) {
             result.add(new ContentBlock.ParagraphBlock(p));
@@ -1231,5 +1288,129 @@ public class TableInferrer {
         float sx = frags.get(0).x();
         float ex = frags.get(frags.size() - 1).x() + frags.get(frags.size() - 1).width();
         return new StyledLine(frags, sx, ex, y);
+    }
+
+    /**
+     * Split a middle line at the first bullet marker found in its combined text.
+     * If no marker is found in the middle, return a single ParagraphBlock.
+     * If a marker is found, the text before becomes a plain paragraph and the
+     * text from the marker onward becomes a separate paragraph (which
+     * ListDetector.detectLists will detect and strip the marker).
+     */
+    private List<ContentBlock> splitMiddleLineAtMarker(StyledLine line) {
+        StringBuilder sb = new StringBuilder();
+        for (StyledFragment f : line.fragments()) {
+            if (f.text() != null) sb.append(f.text());
+        }
+        String combined = sb.toString().stripLeading();
+
+        int markerIdx = -1;
+        String markerStr = null;
+        String[] bulletMarkers = {"\u2022", "\u25A0", "\u2023", "\u00B7", "\u25CB"};
+        for (String m : bulletMarkers) {
+            int idx = combined.indexOf(m, 1);
+            if (idx > 0 && (markerIdx < 0 || idx < markerIdx)) {
+                markerIdx = idx;
+                markerStr = m;
+            }
+        }
+
+        if (markerIdx < 0) {
+            return List.of(new ContentBlock.ParagraphBlock(
+                    new Paragraph(List.of(line), TextAlignment.LEFT, 0, false, false)));
+        }
+
+        String beforeText = combined.substring(0, markerIdx).stripTrailing();
+        String afterText = combined.substring(markerIdx + markerStr.length()).stripLeading();
+
+        List<ContentBlock> blocks = new ArrayList<>();
+
+        if (!beforeText.isEmpty()) {
+            StyledFragment firstFrag = line.fragments().get(0);
+            StyledFragment beforeFrag = new StyledFragment(
+                    beforeText, firstFrag.fontName(), firstFrag.fontSize(),
+                    firstFrag.bold(), firstFrag.italic(), firstFrag.color(),
+                    firstFrag.x(), firstFrag.width());
+            StyledLine beforeLine = new StyledLine(List.of(beforeFrag),
+                    line.startX(), line.endX(), line.y());
+            blocks.add(new ContentBlock.ParagraphBlock(
+                    new Paragraph(List.of(beforeLine), TextAlignment.LEFT, 0, false, false)));
+        }
+
+        if (!afterText.isEmpty()) {
+            StyledFragment firstFrag = line.fragments().get(0);
+            String withMarker = markerStr + " " + afterText;
+            StyledFragment afterFrag = new StyledFragment(
+                    withMarker, firstFrag.fontName(), firstFrag.fontSize(),
+                    firstFrag.bold(), firstFrag.italic(), firstFrag.color(),
+                    firstFrag.x(), firstFrag.width());
+            StyledLine afterLine = new StyledLine(List.of(afterFrag),
+                    line.startX(), line.endX(), line.y());
+            blocks.add(new ContentBlock.ParagraphBlock(
+                    new Paragraph(List.of(afterLine), TextAlignment.LEFT, 0, false, false)));
+        }
+
+        return blocks;
+    }
+
+    /**
+     * Split a paragraph at the first bullet marker found in the middle of its
+     * combined text. Used for full-width lines in demote blocks that may contain
+     * a stitched bullet marker from two-column text.
+     */
+    private List<ContentBlock> splitParagraphBlockAtMarker(Paragraph para) {
+        StringBuilder sb = new StringBuilder();
+        for (StyledLine sl : para.lines()) {
+            for (StyledFragment f : sl.fragments()) {
+                if (f.text() != null) sb.append(f.text());
+            }
+        }
+        String combined = sb.toString().stripLeading();
+
+        int markerIdx = -1;
+        String markerStr = null;
+        String[] bulletMarkers = {"\u2022", "\u25A0", "\u2023", "\u00B7", "\u25CB"};
+        for (String m : bulletMarkers) {
+            int idx = combined.indexOf(m, 1);
+            if (idx > 0 && (markerIdx < 0 || idx < markerIdx)) {
+                markerIdx = idx;
+                markerStr = m;
+            }
+        }
+
+        if (markerIdx < 0) {
+            return List.of(new ContentBlock.ParagraphBlock(para));
+        }
+
+        String beforeText = combined.substring(0, markerIdx).stripTrailing();
+        String afterText = combined.substring(markerIdx + markerStr.length()).stripLeading();
+
+        List<ContentBlock> blocks = new ArrayList<>();
+        StyledFragment firstFrag = para.lines().get(0).fragments().get(0);
+
+        if (!beforeText.isEmpty()) {
+            StyledFragment beforeFrag = new StyledFragment(
+                    beforeText, firstFrag.fontName(), firstFrag.fontSize(),
+                    firstFrag.bold(), firstFrag.italic(), firstFrag.color(),
+                    firstFrag.x(), firstFrag.width());
+            StyledLine beforeLine = new StyledLine(List.of(beforeFrag),
+                    para.lines().get(0).startX(), para.lines().get(0).endX(), para.lines().get(0).y());
+            blocks.add(new ContentBlock.ParagraphBlock(
+                    new Paragraph(List.of(beforeLine), TextAlignment.LEFT, 0, false, false)));
+        }
+
+        if (!afterText.isEmpty()) {
+            String withMarker = markerStr + " " + afterText;
+            StyledFragment afterFrag = new StyledFragment(
+                    withMarker, firstFrag.fontName(), firstFrag.fontSize(),
+                    firstFrag.bold(), firstFrag.italic(), firstFrag.color(),
+                    firstFrag.x(), firstFrag.width());
+            StyledLine afterLine = new StyledLine(List.of(afterFrag),
+                    para.lines().get(0).startX(), para.lines().get(0).endX(), para.lines().get(0).y());
+            blocks.add(new ContentBlock.ParagraphBlock(
+                    new Paragraph(List.of(afterLine), TextAlignment.LEFT, 0, false, false)));
+        }
+
+        return blocks;
     }
 }

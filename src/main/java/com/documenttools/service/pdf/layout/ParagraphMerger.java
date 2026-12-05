@@ -138,7 +138,7 @@ public class ParagraphMerger {
     private boolean startsWithMarker(StyledLine line) {
         for (StyledFragment f : line.fragments()) {
             String t = f.text();
-            if (t != null && !t.isEmpty()) {
+            if (t != null && !t.isBlank()) {
                 return ListDetector.stripLeadingMarker(t) != null;
             }
         }

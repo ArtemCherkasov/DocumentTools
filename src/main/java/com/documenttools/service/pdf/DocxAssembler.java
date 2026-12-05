@@ -287,10 +287,9 @@ public class DocxAssembler {
                         // Segmented prefix (e.g. "15.") — trust ilvl from prefix
                         finalIlvl = ref.ilvl();
                     } else if (para.numberPrefix().isEmpty()) {
-                        // Empty prefix (single-level "1.") — small indents (<10pt)
-                        // are hanging-indent formatting, not nesting. Use higher
-                        // threshold to avoid false level-1 promotion.
-                        if (indentPt < 10) finalIlvl = 0;
+                        // Empty prefix (single-level "1.") — use visualLevel
+                        // thresholds same as v20 to avoid ilvl regression.
+                        if (indentPt < 3) finalIlvl = 0;
                         else if (indentPt < 12) finalIlvl = 1;
                         else if (indentPt < 28) finalIlvl = 2;
                         else if (indentPt < 55) finalIlvl = 3;
@@ -663,6 +662,7 @@ public class DocxAssembler {
                     // Marker detection inside table cells (bullet + numbered + Cyrillic letter)
                     String cellText = cell.text();
                     var marker = ListDetector.detectCellMarker(cellText);
+                    boolean midMarkerSplit = false;
                     if (marker != null) {
                         cellText = marker.strippedText();
                         try {
@@ -679,18 +679,51 @@ public class DocxAssembler {
                                 cp.setNumID(bulletNumId);
                             }
                         } catch (Exception ignored) {}
+                    } else {
+                        // Check for marker in the MIDDLE of cell text (from fragment concatenation)
+                        int[] midMarker = ListDetector.findMidCellMarker(cellText);
+                        if (midMarker != null) {
+                            String strippedCell = cellText.stripLeading();
+                            String beforeText = strippedCell.substring(0, midMarker[0]).stripTrailing();
+                            String afterText = strippedCell.substring(midMarker[0] + midMarker[1]).stripLeading();
+                            if (!beforeText.isEmpty()) {
+                                String normBefore = normalizeFragmentText(beforeText);
+                                StyledFragment beforeFrag = new StyledFragment(
+                                        normBefore, cell.fontName(), cell.fontSize(),
+                                        cell.bold(), cell.italic(), cell.color(),
+                                        cell.x(), cell.width());
+                                addStyledRun(cp, beforeFrag, normBefore);
+                            }
+                            if (!afterText.isEmpty()) {
+                                CTP newCtp = tc.getCTTc().addNewP();
+                                XWPFParagraph bulletPara = new XWPFParagraph(newCtp, tc);
+                                try {
+                                    BigInteger bulletNumId = numberingHelper.getBulletNumId(docx);
+                                    bulletPara.setNumID(bulletNumId);
+                                } catch (Exception ignored) {}
+                                String normAfter = normalizeFragmentText(afterText);
+                                StyledFragment afterFrag = new StyledFragment(
+                                        normAfter, cell.fontName(), cell.fontSize(),
+                                        cell.bold(), cell.italic(), cell.color(),
+                                        cell.x(), cell.width());
+                                addStyledRun(bulletPara, afterFrag, normAfter);
+                            }
+                            midMarkerSplit = true;
+                        }
                     }
-                    cellText = normalizeFragmentText(cellText);
+                    if (!midMarkerSplit) {
+                        cellText = normalizeFragmentText(cellText);
 
-                    StyledFragment frag = new StyledFragment(
-                            cellText, cell.fontName(), cell.fontSize(),
-                            cell.bold(), cell.italic(), cell.color(),
-                            cell.x(), cell.width());
-                    Hyperlink link = findHyperlink(frag, cell.y(), pageHyperlinks);
-                    if (link != null) {
-                        createHyperlinkRun(docx, cp, cellText, frag, link);
-                    } else if (!tryLinkify(docx, cp, cellText, frag)) {
-                        addStyledRun(cp, frag, cellText);
+                        StyledFragment frag = new StyledFragment(
+                                cellText, cell.fontName(), cell.fontSize(),
+                                cell.bold(), cell.italic(), cell.color(),
+                                cell.x(), cell.width());
+                        Hyperlink link = findHyperlink(frag, cell.y(), pageHyperlinks);
+                        if (link != null) {
+                            createHyperlinkRun(docx, cp, cellText, frag, link);
+                        } else if (!tryLinkify(docx, cp, cellText, frag)) {
+                            addStyledRun(cp, frag, cellText);
+                        }
                     }
                 } else {
                     tc.setText("");

@@ -135,6 +135,27 @@ public class ListDetector {
     }
 
     /**
+     * Find a cell marker in the MIDDLE of text (not at the start).
+     * Returns [charIndex, markerLength] in the stripped text, or null if
+     * no marker is found in the middle. Used to split concatenated cell text
+     * where a marker from a second fragment ends up mid-string.
+     */
+    public static int[] findMidCellMarker(String text) {
+        if (text == null || text.isEmpty()) return null;
+        String stripped = text.stripLeading();
+        String[] cellMarkers = new String[STARTS_WITH_MARKERS.length + 1];
+        System.arraycopy(STARTS_WITH_MARKERS, 0, cellMarkers, 0, STARTS_WITH_MARKERS.length);
+        cellMarkers[cellMarkers.length - 1] = "\u00AB";
+        for (String marker : cellMarkers) {
+            int idx = stripped.indexOf(marker);
+            if (idx > 0) {
+                return new int[]{idx, marker.length()};
+            }
+        }
+        return null;
+    }
+
+    /**
      * Static helper: detect a leading list-marker glyph in text and return
      * the text with the marker stripped, or null if no marker is found.
      * Used by DocxAssembler for table-cell marker detection.
