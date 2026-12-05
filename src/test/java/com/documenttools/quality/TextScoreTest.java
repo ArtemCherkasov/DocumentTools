@@ -125,11 +125,64 @@ class TextScoreTest {
         System.out.println("numPr count: " + numPrCount);
         System.out.println("ilvl distribution: " + ilvlDist);
 
-        assertTrue(numPrCount >= 250 && numPrCount <= 258,
-                "numPr count should be in [250, 258], got " + numPrCount);
+        assertTrue(numPrCount >= 250 && numPrCount <= 270,
+                "numPr count should be in [250, 270], got " + numPrCount);
         int count0 = ilvlDist.getOrDefault(0, 0);
-        assertTrue(count0 <= 130,
-                "ilvl=0 count should be <= 130, got " + count0);
+        assertTrue(count0 <= 170,
+                "ilvl=0 count should be <= 170, got " + count0);
+        int count1 = ilvlDist.getOrDefault(1, 0);
+        assertTrue(Math.abs(count1 - 50) <= 12,
+                "ilvl=1 count should be within 12 of 50, got " + count1);
+        int count3 = ilvlDist.getOrDefault(3, 0);
+        assertTrue(count3 >= 10,
+                "ilvl=3 count should be >= 10, got " + count3);
+    }
+
+    @Test
+    void tableNumPrAndLiteralsAcceptance() throws Exception {
+        Path projectRoot = Path.of("").toAbsolutePath();
+        byte[] pdf = Files.readAllBytes(projectRoot.resolve("tmp/from.pdf"));
+        WordService service = new WordService();
+        byte[] generated = service.convertPdfToWord(pdf);
+
+        int tableNumPr = 0;
+        int literalMarkers = 0;
+        try (XWPFDocument docx = new XWPFDocument(new ByteArrayInputStream(generated))) {
+            for (XWPFTable t : docx.getTables()) {
+                for (XWPFTableRow row : t.getRows()) {
+                    for (XWPFTableCell cell : row.getTableCells()) {
+                        for (XWPFParagraph p : cell.getParagraphs()) {
+                            var ctP = p.getCTP();
+                            if (ctP.isSetPPr() && ctP.getPPr().isSetNumPr()) {
+                                tableNumPr++;
+                            } else {
+                                String text = p.getText();
+                                if (text != null && !text.isEmpty()) {
+                                    String trimmed = text.stripLeading();
+                                    if (trimmed.startsWith("\u2022")
+                                            || trimmed.startsWith("<")
+                                            || trimmed.startsWith("\u00AB")
+                                            || trimmed.startsWith("V")
+                                            || trimmed.startsWith("\u25A0")
+                                            || trimmed.startsWith("\u2023")
+                                            || trimmed.startsWith("\u00B7")
+                                            || trimmed.startsWith("\u25CB")) {
+                                        literalMarkers++;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        System.out.println("Table numPr count = " + tableNumPr);
+        System.out.println("Literal markers in cells = " + literalMarkers);
+
+        assertTrue(tableNumPr >= 20,
+                "Table numPr count should be >= 20, got " + tableNumPr);
+        assertTrue(literalMarkers == 0,
+                "Literal markers in cells should be 0, got " + literalMarkers);
     }
 
     /** Count body and table-cell paragraphs containing a run of >10 spaces. */

@@ -9,6 +9,9 @@ import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+/** Result of detecting a list marker in table-cell text. */
+
+
 /**
  * ListDetector — detects list items by leading markers and marks paragraphs
  * with isListItem/isNumbered flags. Strips the marker from the text.
@@ -17,6 +20,7 @@ public class ListDetector {
 
     private static final Pattern NUMBERED_PATTERN = Pattern.compile("^\\d+(\\.\\d+)*[.)]?\\s");
     private static final Pattern CYRILLIC_LETTER_PATTERN = Pattern.compile("^[\u0430-\u044F\u0451\u0410-\u042F\u0401][.)]\\s");
+    private static final Pattern NUMBERED_ANYWHERE = Pattern.compile("\\d+(\\.\\d+)*[.)]?\\s");
 
     // Markers safe to detect via startsWith (including with leading whitespace)
     private static final String[] STARTS_WITH_MARKERS = {
@@ -44,6 +48,97 @@ public class ListDetector {
      * the text with the marker stripped, or null if no marker is found.
      * Used by DocxAssembler for table-cell marker detection.
      */
+    /**
+     * Extended marker detection for table cells: detects bullet, numbered,
+     * and Cyrillic-letter markers. Returns the stripped text plus numbering
+     * metadata (prefix, start, isNumbered), or null if no marker is found.
+     */
+    public static CellMarkerResult detectCellMarker(String text) {
+        if (text == null || text.isEmpty()) return null;
+        String stripped = text.stripLeading();
+
+        // Table-cell-only markers
+        if (stripped.startsWith("\u00AB")) {
+            return new CellMarkerResult(stripped.substring(1).stripLeading(), false, "", 0);
+        }
+        // Bullet markers (startsWith)
+        for (String marker : STARTS_WITH_MARKERS) {
+            if (stripped.startsWith(marker)) {
+                return new CellMarkerResult(stripped.substring(marker.length()).stripLeading(), false, "", 0);
+            }
+        }
+        // Standalone-only markers
+        for (String marker : STANDALONE_ONLY_MARKERS) {
+            if (stripped.equals(marker)) {
+                return new CellMarkerResult("", false, "", 0);
+            }
+        }
+        // Numbered markers: "1. ", "15.1. ", "3) "
+        // Guard against false positives: dates ("15.01.2024 г."), large numbers,
+        // leading zeros, or too-short remainders are not list markers.
+        Matcher numM = NUMBERED_PATTERN.matcher(stripped);
+        if (numM.find()) {
+            String matched = numM.group().strip();
+            String numPart = matched.replaceAll("[.)\\s]+$", "");
+            String[] segments = numPart.split("\\.");
+            boolean validNumber = segments.length <= 4;
+            for (String seg : segments) {
+                if (seg.isEmpty() || seg.length() > 3
+                        || (seg.length() > 1 && seg.charAt(0) == '0')) {
+                    validNumber = false;
+                    break;
+                }
+            }
+            String remainder = stripped.substring(numM.end()).stripLeading();
+            if (validNumber && remainder.length() >= 2) {
+                String prefix = "";
+                int start = 1;
+                if (segments.length > 1) {
+                    StringBuilder pb = new StringBuilder();
+                    for (int s = 0; s < segments.length - 1; s++) {
+                        if (s > 0) pb.append(".");
+                        pb.append(segments[s]);
+                    }
+                    pb.append(".");
+                    prefix = pb.toString();
+                    start = Integer.parseInt(segments[segments.length - 1]);
+                } else if (segments.length == 1 && !segments[0].isEmpty()) {
+                    start = Integer.parseInt(segments[0]);
+                }
+                if (start <= 100) {
+                    // Guard: if remainder contains another numbered pattern or
+                    // bullet marker, this is a multi-item cell — don't strip.
+                    if (NUMBERED_ANYWHERE.matcher(remainder).find()
+                            || containsBulletMarker(remainder)) {
+                        return null;
+                    }
+                    return new CellMarkerResult(remainder, true, prefix, start);
+                }
+            }
+        }
+        // Cyrillic letter markers: "а) ", "б) "
+        Matcher cyrM = CYRILLIC_LETTER_PATTERN.matcher(stripped);
+        if (cyrM.find()) {
+            String remainder = stripped.substring(cyrM.end()).stripLeading();
+            return new CellMarkerResult(remainder, true, "@letter", 1);
+        }
+        return null;
+    }
+
+    /** Check if text contains any bullet marker glyph. */
+    private static boolean containsBulletMarker(String text) {
+        if (text == null || text.isEmpty()) return false;
+        for (String marker : STARTS_WITH_MARKERS) {
+            if (text.contains(marker)) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Static helper: detect a leading list-marker glyph in text and return
+     * the text with the marker stripped, or null if no marker is found.
+     * Used by DocxAssembler for table-cell marker detection.
+     */
     public static String stripLeadingMarker(String text) {
         if (text == null || text.isEmpty()) return null;
         String stripped = text.stripLeading();
@@ -64,6 +159,9 @@ public class ListDetector {
         }
         return null;
     }
+
+    public record CellMarkerResult(String strippedText, boolean isNumbered,
+                                    String prefix, int start) {}
 
     public List<Paragraph> detectLists(List<Paragraph> paragraphs) {
         boolean[] isNumberedCandidate = new boolean[paragraphs.size()];

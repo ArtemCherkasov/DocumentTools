@@ -61,6 +61,7 @@ public class DocxAssembler {
     private NumberingHelper numberingHelper;
     private int currentGroupNum = 0;
     private String currentGroupPrefix = null;
+    private int tableGroupNum = 0;
 
     public XWPFDocument assemble(List<AnalyzedPage> pages, PDDocument pdf,
                                   List<Hyperlink> hyperlinks,
@@ -281,7 +282,24 @@ public class DocxAssembler {
                     else if (indentPt < 55) visualLevel = 3;
                     else if (indentPt < 200) visualLevel = 4;
                     else visualLevel = 5;
-                    int finalIlvl = Math.max(ref.ilvl(), visualLevel);
+                    int finalIlvl;
+                    if (ref.ilvl() > 0 && !para.numberPrefix().equals("@letter")) {
+                        // Segmented prefix (e.g. "15.") — trust ilvl from prefix
+                        finalIlvl = ref.ilvl();
+                    } else if (para.numberPrefix().isEmpty()) {
+                        // Empty prefix (single-level "1.") — small indents (<10pt)
+                        // are hanging-indent formatting, not nesting. Use higher
+                        // threshold to avoid false level-1 promotion.
+                        if (indentPt < 10) finalIlvl = 0;
+                        else if (indentPt < 12) finalIlvl = 1;
+                        else if (indentPt < 28) finalIlvl = 2;
+                        else if (indentPt < 55) finalIlvl = 3;
+                        else if (indentPt < 200) finalIlvl = 4;
+                        else finalIlvl = 5;
+                    } else {
+                        // @letter — visual level as fallback
+                        finalIlvl = Math.max(ref.ilvl(), visualLevel);
+                    }
                     if (finalIlvl > 0) {
                         var numPr = p.getCTP().getPPr().getNumPr();
                         numPr.addNewIlvl().setVal(BigInteger.valueOf(finalIlvl));
@@ -642,15 +660,25 @@ public class DocxAssembler {
                     tc.setText("");
                     XWPFParagraph cp = tc.getParagraphs().get(0);
 
-                    // Font-independent marker detection inside table cells
+                    // Marker detection inside table cells (bullet + numbered + Cyrillic letter)
                     String cellText = cell.text();
-                    String stripped = ListDetector.stripLeadingMarker(cellText);
-                    if (stripped != null) {
+                    var marker = ListDetector.detectCellMarker(cellText);
+                    if (marker != null) {
+                        cellText = marker.strippedText();
                         try {
-                            BigInteger bulletNumId = numberingHelper.getBulletNumId(docx);
-                            cp.setNumID(bulletNumId);
+                            if (marker.isNumbered()) {
+                                tableGroupNum++;
+                                var ref = numberingHelper.getNumberedNumId(docx, marker.prefix(), marker.start(), 10000 + tableGroupNum);
+                                cp.setNumID(ref.numId());
+                                if (ref.ilvl() > 0) {
+                                    var numPr = cp.getCTP().getPPr().getNumPr();
+                                    numPr.addNewIlvl().setVal(BigInteger.valueOf(ref.ilvl()));
+                                }
+                            } else {
+                                BigInteger bulletNumId = numberingHelper.getBulletNumId(docx);
+                                cp.setNumID(bulletNumId);
+                            }
                         } catch (Exception ignored) {}
-                        cellText = stripped;
                     }
                     cellText = normalizeFragmentText(cellText);
 
