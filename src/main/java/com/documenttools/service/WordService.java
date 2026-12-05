@@ -2,11 +2,14 @@ package com.documenttools.service;
 
 import com.documenttools.service.pdf.DocxAssembler;
 import com.documenttools.service.pdf.HyperlinkExtractor;
+import com.documenttools.service.pdf.LineSegmentExtractor;
 import com.documenttools.service.pdf.PdfImageExtractor;
 import com.documenttools.service.pdf.WordExtractor;
 import com.documenttools.service.pdf.model.AnalyzedPage;
 import com.documenttools.service.pdf.model.ExtractedImage;
 import com.documenttools.service.pdf.model.Hyperlink;
+import com.documenttools.service.pdf.model.ContentBlock;
+import com.documenttools.service.pdf.model.PageSegments;
 import com.documenttools.service.pdf.model.Word;
 import com.documenttools.service.pdf.layout.PageLayoutAnalyzer;
 import org.apache.pdfbox.Loader;
@@ -45,6 +48,7 @@ public class WordService {
     private final DocxAssembler docxAssembler;
     private final PdfImageExtractor imageExtractor;
     private final HyperlinkExtractor hyperlinkExtractor;
+    private final LineSegmentExtractor lineSegmentExtractor;
 
     public WordService() throws IOException {
         this.wordExtractor = new WordExtractor();
@@ -52,10 +56,20 @@ public class WordService {
         this.docxAssembler = new DocxAssembler();
         this.imageExtractor = new PdfImageExtractor();
         this.hyperlinkExtractor = new HyperlinkExtractor();
+        this.lineSegmentExtractor = new LineSegmentExtractor();
     }
 
     public byte[] convertPdfToWord(byte[] pdfBytes) throws IOException {
         try (PDDocument pdf = Loader.loadPDF(pdfBytes)) {
+            // Extract vector line segments from a separate document copy to avoid
+            // PDFStreamEngine side effects on the main document
+            List<PageSegments> pageSegments = new java.util.ArrayList<>();
+            try (PDDocument segPdf = Loader.loadPDF(pdfBytes)) {
+                for (int i = 0; i < segPdf.getNumberOfPages(); i++) {
+                    pageSegments.add(lineSegmentExtractor.extractSegments(segPdf, i));
+                }
+            }
+
             // [A] Extraction
             List<Word> words = wordExtractor.extractAllWords(pdf);
             List<Hyperlink> hyperlinks = hyperlinkExtractor.extractAll(pdf);
@@ -66,8 +80,18 @@ public class WordService {
                 pageImages.add(imageExtractor.extractImages(pdf, i));
             }
 
-            // [B] Analysis
-            List<AnalyzedPage> pages = layoutAnalyzer.analyze(words, pdf);
+            // Extract vector line segments per page
+            // (already extracted above before word extraction)
+
+            // [B] Analysis — try without segments first (preserves text-based detection)
+            List<AnalyzedPage> pages = layoutAnalyzer.analyze(words, pdf, null);
+
+            // If no tables found, re-run with vector segments for line-based detection
+            boolean hasTables = pages.stream().anyMatch(p -> p.content().stream()
+                    .anyMatch(b -> b instanceof ContentBlock.TableBlock));
+            if (!hasTables && !pageSegments.isEmpty()) {
+                pages = layoutAnalyzer.analyze(words, pdf, pageSegments);
+            }
 
             // [C] Assembly
             XWPFDocument docx = docxAssembler.assemble(pages, pdf, hyperlinks, pageImages);

@@ -1,11 +1,13 @@
 package com.documenttools.service.pdf.layout;
 
+import com.documenttools.service.pdf.LineBasedTableDetector;
 import com.documenttools.service.pdf.TableInferrer;
 import com.documenttools.service.pdf.model.AnalyzedPage;
 import com.documenttools.service.pdf.model.ColumnRegion;
 import com.documenttools.service.pdf.model.ContentBlock;
 import com.documenttools.service.pdf.model.HeaderFooterBand;
 import com.documenttools.service.pdf.model.PageMargins;
+import com.documenttools.service.pdf.model.PageSegments;
 import com.documenttools.service.pdf.model.Paragraph;
 import com.documenttools.service.pdf.model.StyledFragment;
 import com.documenttools.service.pdf.model.StyledLine;
@@ -30,6 +32,7 @@ public class PageLayoutAnalyzer {
     private final LineBuilder lineBuilder = new LineBuilder();
     private final HeaderFooterDetector headerFooterDetector = new HeaderFooterDetector();
     private final TableInferrer tableInferrer;
+    private final LineBasedTableDetector lineBasedDetector = new LineBasedTableDetector();
     private final ListDetector listDetector = new ListDetector();
 
     public PageLayoutAnalyzer() {
@@ -41,6 +44,11 @@ public class PageLayoutAnalyzer {
     }
 
     public List<AnalyzedPage> analyze(List<Word> allWords, PDDocument pdf) {
+        return analyze(allWords, pdf, null);
+    }
+
+    public List<AnalyzedPage> analyze(List<Word> allWords, PDDocument pdf,
+                                       List<PageSegments> pageSegments) {
         int pageCount = pdf.getNumberOfPages();
         if (pageCount == 0) return List.of();
 
@@ -88,8 +96,11 @@ public class PageLayoutAnalyzer {
                 contentWords.removeIf(w -> w.y() > pageHeight - 19.0f);
             }
 
+            PageSegments segments = (pageSegments != null && i < pageSegments.size())
+                    ? pageSegments.get(i) : PageSegments.empty(i);
+
             AnalyzedPage page = analyzePage(i, contentWords, margins, pageWidth, pageHeight,
-                    headerLines, footerLines);
+                    headerLines, footerLines, segments);
             pages.add(page);
         }
         return pages;
@@ -97,7 +108,8 @@ public class PageLayoutAnalyzer {
 
     private AnalyzedPage analyzePage(int pageIndex, List<Word> pageWords,
                                       PageMargins margins, float pageWidth, float pageHeight,
-                                      List<StyledLine> headerLines, List<StyledLine> footerLines) {
+                                      List<StyledLine> headerLines, List<StyledLine> footerLines,
+                                      PageSegments segments) {
         if (pageWords.isEmpty()) {
             return new AnalyzedPage(pageIndex, margins, headerLines, footerLines,
                     Collections.emptyList());
@@ -114,6 +126,13 @@ public class PageLayoutAnalyzer {
             if (lines.isEmpty()) continue;
 
             List<ContentBlock> blocks = tableInferrer.inferTablesAndText(lines, col);
+            if (segments != null && segments.hasTableLines()
+                    && LineBasedTableDetector.maxTableCols(blocks) == 0) {
+                List<ContentBlock> lineBased = lineBasedDetector.detectTables(segments, lines, col);
+                if (lineBased != null && LineBasedTableDetector.maxTableCols(lineBased) > 0) {
+                    blocks = lineBased;
+                }
+            }
             blocks = MarkerSplitter.splitBlocksAtMidMarkers(blocks);
             // Detect lists in batch (all paragraphs together for consecutive-numbered guard)
             List<Paragraph> allParas = new ArrayList<>();
