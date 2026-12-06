@@ -28,6 +28,7 @@ public class LineBasedTableDetector {
 
     private static final float COL_CLUSTER_TOLERANCE = 3.0f;
     private static final float ROW_Y_TOLERANCE = 3.0f;
+    private static final float ZONE_ROW_TOLERANCE = 5.0f;
     private static final float HORIZONTAL_COVERAGE = 0.5f;
     private static final float MIN_TABLE_WIDTH = 50.0f;
     private static final int MIN_TABLE_ROWS = 2;
@@ -274,7 +275,7 @@ public class LineBasedTableDetector {
             rows.add(row);
         }
 
-        detectVMerge(rows);
+        detectVMerge(rows, rowYs);
 
         List<Float> columnWidths = new ArrayList<>();
         for (int gi = 0; gi < gridColumnCount; gi++) {
@@ -320,7 +321,7 @@ public class LineBasedTableDetector {
         StyledFragment firstFrag = null;
         for (StyledFragment f : allFrags) {
             float fragCenter = f.x() + f.width() / 2.0f;
-            if (fragCenter >= cellLeft - 2.0f && fragCenter < cellRight + 0.5f) {
+            if (fragCenter >= cellLeft - 2.0f && fragCenter < cellRight - 1.0f) {
                 if (text.length() > 0) text.append(' ');
                 text.append(f.text());
                 if (firstFrag == null) firstFrag = f;
@@ -339,30 +340,53 @@ public class LineBasedTableDetector {
         }
     }
 
-    private void detectVMerge(List<List<TableCell>> rows) {
+    private void detectVMerge(List<List<TableCell>> rows, List<Float> zoneYs) {
         for (int r = 1; r < rows.size(); r++) {
-            List<TableCell> prevRow = rows.get(r - 1);
             List<TableCell> currRow = rows.get(r);
             for (int cc = 0; cc < currRow.size(); cc++) {
                 TableCell curr = currRow.get(cc);
                 if (!curr.text().isEmpty()) continue;
-                for (int pc = 0; pc < prevRow.size(); pc++) {
-                    TableCell prev = prevRow.get(pc);
-                    if (prev.text().isEmpty()) continue;
-                    if (prev.vMerge() != null && !"restart".equals(prev.vMerge())) continue;
-                    if (Math.abs(prev.x() - curr.x()) <= 3.0f &&
-                        prev.gridSpan() == curr.gridSpan()) {
-                        prevRow.set(pc, new TableCell(prev.text(), prev.fontName(), prev.fontSize(),
-                                prev.bold(), prev.italic(), prev.color(), prev.x(), prev.width(),
-                                prev.y(), prev.gridSpan(), "restart"));
-                        currRow.set(cc, new TableCell(curr.text(), curr.fontName(), curr.fontSize(),
-                                curr.bold(), curr.italic(), curr.color(), curr.x(), curr.width(),
-                                curr.y(), curr.gridSpan(), "continue"));
+
+                for (int pr = r - 1; pr >= 0; pr--) {
+                    List<TableCell> prevRow = rows.get(pr);
+                    TableCell found = null;
+                    int foundIdx = -1;
+                    for (int pc = 0; pc < prevRow.size(); pc++) {
+                        TableCell prev = prevRow.get(pc);
+                        if (prev.text().isEmpty()) continue;
+                        if (Math.abs(prev.x() - curr.x()) <= 3.0f &&
+                            prev.gridSpan() == curr.gridSpan()) {
+                            found = prev;
+                            foundIdx = pc;
+                            break;
+                        }
+                    }
+                    if (found != null) {
+                        if (sameZone(found.y(), curr.y(), zoneYs)) {
+                            if (found.vMerge() == null) {
+                                prevRow.set(foundIdx, new TableCell(found.text(), found.fontName(), found.fontSize(),
+                                        found.bold(), found.italic(), found.color(), found.x(), found.width(),
+                                        found.y(), found.gridSpan(), "restart"));
+                            }
+                            currRow.set(cc, new TableCell(curr.text(), curr.fontName(), curr.fontSize(),
+                                    curr.bold(), curr.italic(), curr.color(), curr.x(), curr.width(),
+                                    curr.y(), curr.gridSpan(), "continue"));
+                        }
                         break;
                     }
                 }
             }
         }
+    }
+
+    private boolean sameZone(float y1, float y2, List<Float> zoneYs) {
+        if (zoneYs == null || zoneYs.size() < 2) return true;
+        float yMin = Math.min(y1, y2);
+        float yMax = Math.max(y1, y2);
+        for (float zoneY : zoneYs) {
+            if (zoneY > yMin && zoneY < yMax) return false;
+        }
+        return true;
     }
 
     private List<List<StyledLine>> groupLinesByY(List<StyledLine> lines) {
@@ -419,15 +443,16 @@ public class LineBasedTableDetector {
 
     /**
      * Group text lines into rows based on horizontal grid line positions.
-     * Horizontal lines act as hard group boundaries — text cannot cross them.
-     * Within each group, text lines are subdivided by Y position.
-     * Falls back to groupLinesByY when grid horizontals are insufficient.
+     * Horizontal lines act as ZONE boundaries — text cannot cross them.
+     * Within each zone, text lines are grouped into rows by Y position using
+     * a sliding-window tolerance (~line height).
+     * Falls back to groupLinesByYSliding when grid horizontals are insufficient.
      */
     private List<List<StyledLine>> groupLinesByGridRows(List<StyledLine> lines,
                                                          List<Float> rowYs,
                                                          List<Float> gridX) {
         if (rowYs == null || rowYs.size() < 2) {
-            return groupLinesByY(lines);
+            return groupLinesByYSliding(lines, ZONE_ROW_TOLERANCE);
         }
 
         List<Float> sortedYs = new ArrayList<>(rowYs);
@@ -470,23 +495,21 @@ public class LineBasedTableDetector {
         for (int i = 0; i < numIntervals; i++) {
             List<StyledLine> interval = intervalLines.get(i);
             if (interval.isEmpty()) {
-                float midY = (sortedYs.get(i) + sortedYs.get(i + 1)) / 2.0f;
-                List<StyledLine> synth = new ArrayList<>();
-                synth.add(new StyledLine(List.of(), 0f, 0f, midY));
-                result.add(synth);
                 continue;
             }
-            List<List<StyledLine>> yGroups = groupLinesByY(interval);
-            result.addAll(mergeMultiLineGroups(yGroups, gridX));
+            result.addAll(groupLinesByYSliding(interval, ZONE_ROW_TOLERANCE));
         }
         return result;
     }
 
     /**
+     * @Deprecated Not used — multi-line text is handled by vMerge continuations.
+     *
      * Merge adjacent Y-groups where the lower group's columns are a proper
      * subset of the upper group's — this is multi-line text within the same
      * cell(s), not a separate row.
      */
+    @Deprecated
     private List<List<StyledLine>> mergeMultiLineGroups(List<List<StyledLine>> yGroups,
                                                           List<Float> gridX) {
         if (yGroups.size() <= 1) return yGroups;
@@ -514,7 +537,7 @@ public class LineBasedTableDetector {
                 if (f.text() == null || f.text().isEmpty()) continue;
                 float fragCenter = f.x() + f.width() / 2.0f;
                 for (int gi = 0; gi < gridX.size() - 1; gi++) {
-                    if (fragCenter >= gridX.get(gi) - 2.0f && fragCenter < gridX.get(gi + 1) + 0.5f) {
+                    if (fragCenter >= gridX.get(gi) - 2.0f && fragCenter < gridX.get(gi + 1) - 1.0f) {
                         cols.add(gi);
                         break;
                     }
