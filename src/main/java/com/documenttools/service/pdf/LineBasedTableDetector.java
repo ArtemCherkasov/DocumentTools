@@ -190,7 +190,65 @@ public class LineBasedTableDetector {
             }
         }
 
-        return regions;
+        return trySplitRegions(regions, segments);
+    }
+
+    private List<TableRegion> trySplitRegions(List<TableRegion> regions, PageSegments segments) {
+        List<TableRegion> result = new ArrayList<>();
+        for (TableRegion region : regions) {
+            List<TableRegion> splits = trySplitRegion(region, segments);
+            result.addAll(splits);
+        }
+        return result;
+    }
+
+    private List<TableRegion> trySplitRegion(TableRegion region, PageSegments segments) {
+        float regionLeft = Float.MAX_VALUE, regionRight = Float.MIN_VALUE;
+        for (PageSegments.VerticalSegment vs : segments.verticals()) {
+            if (vs.y1() >= region.yTop - 5.0f && vs.y0() <= region.yBottom + 5.0f) {
+                regionLeft = Math.min(regionLeft, vs.x());
+                regionRight = Math.max(regionRight, vs.x());
+            }
+        }
+        float regionWidth = regionRight - regionLeft;
+        if (regionWidth < MIN_TABLE_WIDTH) return List.of(region);
+
+        List<Float> rowYs = region.rowYs();
+        if (rowYs == null || rowYs.size() < 3) return List.of(region);
+
+        for (int i = 1; i < rowYs.size() - 1; i++) {
+            float splitY = rowYs.get(i);
+            PageSegments.HorizontalSegment hs = findHorizontal(segments, splitY);
+            if (hs == null) continue;
+
+            float hsWidth = hs.x1() - hs.x0();
+            if (hsWidth >= regionWidth * 0.8f) continue;
+
+            int vertsAbove = 0, vertsBelow = 0;
+            for (PageSegments.VerticalSegment vs : segments.verticals()) {
+                if (vs.y0() <= splitY + 2.0f && vs.y1() >= rowYs.get(i - 1)) vertsAbove++;
+                if (vs.y0() <= rowYs.get(i + 1) + 2.0f && vs.y1() >= splitY - 2.0f) vertsBelow++;
+            }
+            if (vertsAbove < 4 || vertsBelow < 4) continue;
+
+            List<Float> upperYs = new ArrayList<>(rowYs.subList(0, i + 1));
+            List<Float> lowerYs = new ArrayList<>(rowYs.subList(i, rowYs.size()));
+            if (upperYs.size() < 3 || lowerYs.size() < 3) continue;
+            float lowerHeight = lowerYs.get(lowerYs.size() - 1) - lowerYs.get(0);
+            if (lowerHeight < 30.0f) continue;
+            List<TableRegion> result = new ArrayList<>();
+            result.add(new TableRegion(rowYs.get(0), splitY, upperYs));
+            result.add(new TableRegion(splitY, rowYs.get(rowYs.size() - 1), lowerYs));
+            return result;
+        }
+        return List.of(region);
+    }
+
+    private PageSegments.HorizontalSegment findHorizontal(PageSegments segments, float y) {
+        for (PageSegments.HorizontalSegment hs : segments.horizontals()) {
+            if (Math.abs(hs.y() - y) <= DOUBLE_BORDER_TOLERANCE) return hs;
+        }
+        return null;
     }
 
     private float estimateTableWidth(PageSegments segments) {
@@ -322,7 +380,7 @@ public class LineBasedTableDetector {
         StyledFragment firstFrag = null;
         for (StyledFragment f : allFrags) {
             float fragCenter = f.x() + f.width() / 2.0f;
-            if (fragCenter >= cellLeft - 2.0f && fragCenter < cellRight - 1.0f) {
+            if (fragCenter >= cellLeft - 1.0f && fragCenter < cellRight + 1.0f) {
                 if (text.length() > 0) text.append(' ');
                 text.append(f.text());
                 if (firstFrag == null) firstFrag = f;
@@ -355,8 +413,7 @@ public class LineBasedTableDetector {
                     for (int pc = 0; pc < prevRow.size(); pc++) {
                         TableCell prev = prevRow.get(pc);
                         if (prev.text().isEmpty()) continue;
-                        if (Math.abs(prev.x() - curr.x()) <= 3.0f &&
-                            prev.gridSpan() == curr.gridSpan()) {
+                        if (cellOverlap(prev, curr)) {
                             found = prev;
                             foundIdx = pc;
                             break;
@@ -378,6 +435,14 @@ public class LineBasedTableDetector {
                 }
             }
         }
+    }
+
+    private boolean cellOverlap(TableCell a, TableCell b) {
+        float aLeft = a.x(), aRight = a.x() + a.width();
+        float bLeft = b.x(), bRight = b.x() + b.width();
+        float overlap = Math.min(aRight, bRight) - Math.max(aLeft, bLeft);
+        float minWidth = Math.min(a.width(), b.width());
+        return minWidth > 0 && overlap >= minWidth * 0.5f;
     }
 
     /**
@@ -413,27 +478,30 @@ public class LineBasedTableDetector {
         if (!sameZone(prevRow.get(0).y(), currRow.get(0).y(), zoneYs)) return false;
 
         float yGap = Math.abs(currRow.get(0).y() - prevRow.get(0).y());
-        if (yGap > 10.0f) return false;
+        if (yGap > 14.0f) return false;
 
         int prevTextCount = 0;
         for (TableCell c : prevRow) if (!c.text().isEmpty()) prevTextCount++;
         int currTextCount = 0;
         for (TableCell c : currRow) if (!c.text().isEmpty()) currTextCount++;
-        if (yGap >= 7.0f && currTextCount >= prevTextCount) return false;
+        if (yGap >= 10.0f && currTextCount >= prevTextCount) return false;
 
+        // Collapse when every cell with text in curr has a matching column
+        // in prev (by X and gridSpan). Text in prev is NOT required —
+        // continuation may land in an empty cell of a merged zone.
         boolean anyText = false;
         for (TableCell curr : currRow) {
             if (curr.text().isEmpty()) continue;
             anyText = true;
-            boolean prevHasText = false;
+            boolean foundCol = false;
             for (TableCell prev : prevRow) {
                 if (Math.abs(prev.x() - curr.x()) <= 3.0f &&
                     prev.gridSpan() == curr.gridSpan()) {
-                    prevHasText = !prev.text().isEmpty();
+                    foundCol = true;
                     break;
                 }
             }
-            if (!prevHasText) return false;
+            if (!foundCol) return false;
         }
         return anyText;
     }
@@ -546,15 +614,17 @@ public class LineBasedTableDetector {
 
         for (StyledLine line : lines) {
             float y = line.y();
+            // First pass: exact interval match (no tolerance)
             int bestInterval = -1;
             for (int i = 0; i < numIntervals; i++) {
                 float yTop = sortedYs.get(i);
                 float yBottom = sortedYs.get(i + 1);
-                if (y >= yTop - ROW_Y_TOLERANCE && y < yBottom + ROW_Y_TOLERANCE) {
+                if (y >= yTop && y < yBottom) {
                     bestInterval = i;
                     break;
                 }
             }
+            // Fallback: nearest interval by midpoint
             if (bestInterval < 0) {
                 float bestDist = Float.MAX_VALUE;
                 for (int i = 0; i < numIntervals; i++) {
