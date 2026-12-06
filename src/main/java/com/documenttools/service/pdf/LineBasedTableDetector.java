@@ -390,8 +390,15 @@ private ContentBlock buildTable(List<StyledLine> tableLines,
             }
             rows.add(buildRow(rowLines, gridX, activeBoundaryIndices, gridColumnCount));
         }
-        rows = collapseContinuationRows(rows, rowYs);
-        detectVMerge(rows, rowYs);
+        // For wide tables (>15 cols), use vMerge to preserve multi-line rows.
+        // For narrow tables, use collapsing to fold continuation rows.
+        if (gridColumnCount > 15) {
+            detectVMerge(rows, rowYs);
+        } else {
+            rows = collapseContinuationRows(rows, rowYs);
+            rows = collapseContinuationRows(rows, rowYs);
+            rows = collapseContinuationRows(rows, rowYs);
+        }
         return rows;
     }
 
@@ -400,6 +407,10 @@ private ContentBlock buildTable(List<StyledLine> tableLines,
      * fewer verticals are active (some body column boundaries don't extend
      * into the header), creating span-header cells.  The transition from
      * few active verticals to many marks the header/body boundary.
+     *
+     * Algorithm: for each interval between horizontal grid lines, count
+     * active verticals.  The header/body boundary is where the vertical
+     * set changes significantly (either fewer OR a different set).
      */
     private float detectHeaderZone(List<PageSegments.VerticalSegment> verticals,
                                     TableRegion region,
@@ -419,6 +430,7 @@ private ContentBlock buildTable(List<StyledLine> tableLines,
         }
         if (maxActive < 6) return region.yTop;
 
+        // Primary: look for transition from few verticals to many
         for (int i = 1; i < sortedYs.size(); i++) {
             float y = sortedYs.get(i);
             float midAbove = (sortedYs.get(i - 1) + y) / 2.0f;
@@ -426,14 +438,45 @@ private ContentBlock buildTable(List<StyledLine> tableLines,
             int countBelow = countActiveVerticals(verticals, midBelow);
             int countAbove = countActiveVerticals(verticals, midAbove);
 
-            if (countBelow >= maxActive * 0.75f && countAbove < maxActive * 0.7f) {
+            if (countBelow >= maxActive * 0.6f && countAbove < maxActive * 0.7f) {
                 if (y > region.yTop + 5.0f && y < region.yBottom - 20.0f) {
                     return y;
                 }
             }
         }
 
+        // Fallback: find where the set of active X-positions changes by >= 2
+        for (int i = 2; i < sortedYs.size() - 1; i++) {
+            float y = sortedYs.get(i);
+            float midAbove = (sortedYs.get(i - 1) + y) / 2.0f;
+            float midBelow = (y + sortedYs.get(i + 1)) / 2.0f;
+            Set<Float> xAbove = activeXSet(verticals, midAbove);
+            Set<Float> xBelow = activeXSet(verticals, midBelow);
+            int symDiff = symmetricDifference(xAbove, xBelow);
+            if (symDiff >= 2 && xBelow.size() > xAbove.size()
+                    && y > region.yTop + 5.0f && y < region.yBottom - 20.0f) {
+                return y;
+            }
+        }
+
         return region.yTop;
+    }
+
+    private Set<Float> activeXSet(List<PageSegments.VerticalSegment> verticals, float y) {
+        Set<Float> xs = new HashSet<>();
+        for (PageSegments.VerticalSegment vs : verticals) {
+            if (y >= vs.y0() - 2.0f && y <= vs.y1() + 2.0f) {
+                xs.add((float) Math.round(vs.x()));
+            }
+        }
+        return xs;
+    }
+
+    private int symmetricDifference(Set<Float> a, Set<Float> b) {
+        int diff = 0;
+        for (Float x : a) if (!b.contains(x)) diff++;
+        for (Float x : b) if (!a.contains(x)) diff++;
+        return diff;
     }
 
     private int countActiveVerticals(List<PageSegments.VerticalSegment> verticals, float y) {
@@ -478,7 +521,9 @@ private ContentBlock buildTable(List<StyledLine> tableLines,
             }
         }
 
-        return secondaryMergeClusters(clusters);
+        // Header verticals use tighter merge tolerance — distinct header
+        // verticals (e.g. 161.7, 347.7, 436.5, 533) must not be merged.
+        return clusters;
     }
 
     /**
@@ -534,6 +579,26 @@ private ContentBlock buildTable(List<StyledLine> tableLines,
             }
 
             headerRows.add(row);
+
+            // Fallback: assign any unassigned fragments to nearest cell by X
+            for (StyledFragment f : allFrags) {
+                if (assigned.contains(f)) continue;
+                int bestCell = -1;
+                float bestDist = Float.MAX_VALUE;
+                for (int ci = 0; ci < row.size(); ci++) {
+                    float cellMid = row.get(ci).x() + row.get(ci).width() / 2.0f;
+                    float fragMid = f.x() + f.width() / 2.0f;
+                    float dist = Math.abs(cellMid - fragMid);
+                    if (dist < bestDist) { bestDist = dist; bestCell = ci; }
+                }
+                if (bestCell >= 0) {
+                    TableCell old = row.get(bestCell);
+                    String newText = old.text().isEmpty() ? f.text() : old.text() + " " + f.text();
+                    row.set(bestCell, new TableCell(newText,
+                            old.fontName(), old.fontSize(), old.bold(), old.italic(), old.color(),
+                            old.x(), old.width(), old.y(), old.gridSpan(), old.vMerge()));
+                }
+            }
         }
 
         if (headerRows.size() > 1) {
@@ -681,6 +746,27 @@ private ContentBlock buildTable(List<StyledLine> tableLines,
             prevGi = gi;
         }
         cells.add(buildCell(allFrags, gridX, prevGi, gridColumnCount, rowLines.get(0).y(), assigned));
+
+        // Fallback: assign any unassigned fragments to nearest cell by X
+        for (StyledFragment f : allFrags) {
+            if (assigned.contains(f)) continue;
+            if (f.text() == null || f.text().isEmpty()) continue;
+            int bestCell = -1;
+            float bestDist = Float.MAX_VALUE;
+            for (int ci = 0; ci < cells.size(); ci++) {
+                float cellMid = cells.get(ci).x() + cells.get(ci).width() / 2.0f;
+                float fragMid = f.x() + f.width() / 2.0f;
+                float dist = Math.abs(cellMid - fragMid);
+                if (dist < bestDist) { bestDist = dist; bestCell = ci; }
+            }
+            if (bestCell >= 0) {
+                TableCell old = cells.get(bestCell);
+                String newText = old.text().isEmpty() ? f.text() : old.text() + " " + f.text();
+                cells.set(bestCell, new TableCell(newText,
+                        old.fontName(), old.fontSize(), old.bold(), old.italic(), old.color(),
+                        old.x(), old.width(), old.y(), old.gridSpan(), old.vMerge()));
+            }
+        }
         return cells;
     }
 
@@ -723,6 +809,7 @@ private ContentBlock buildTable(List<StyledLine> tableLines,
             for (int cc = 0; cc < currRow.size(); cc++) {
                 TableCell curr = currRow.get(cc);
                 if (!curr.text().isEmpty()) continue;
+                if ("continue".equals(curr.vMerge())) continue;
 
                 for (int pr = r - 1; pr >= 0; pr--) {
                     List<TableCell> prevRow = rows.get(pr);
@@ -738,16 +825,15 @@ private ContentBlock buildTable(List<StyledLine> tableLines,
                         }
                     }
                     if (found != null) {
-                        if (sameZone(found.y(), curr.y(), zoneYs)) {
-                            if (found.vMerge() == null) {
-                                prevRow.set(foundIdx, new TableCell(found.text(), found.fontName(), found.fontSize(),
-                                        found.bold(), found.italic(), found.color(), found.x(), found.width(),
-                                        found.y(), found.gridSpan(), "restart"));
-                            }
-                            currRow.set(cc, new TableCell(curr.text(), curr.fontName(), curr.fontSize(),
-                                    curr.bold(), curr.italic(), curr.color(), curr.x(), curr.width(),
-                                    curr.y(), curr.gridSpan(), "continue"));
+                        // vMerge spans different rows (zones) — don't use sameZone check
+                        if (found.vMerge() == null) {
+                            prevRow.set(foundIdx, new TableCell(found.text(), found.fontName(), found.fontSize(),
+                                    found.bold(), found.italic(), found.color(), found.x(), found.width(),
+                                    found.y(), found.gridSpan(), "restart"));
                         }
+                        currRow.set(cc, new TableCell(curr.text(), curr.fontName(), curr.fontSize(),
+                                curr.bold(), curr.italic(), curr.color(), curr.x(), curr.width(),
+                                curr.y(), curr.gridSpan(), "continue"));
                         break;
                     }
                 }
@@ -763,13 +849,13 @@ private ContentBlock buildTable(List<StyledLine> tableLines,
         return minWidth > 0 && overlap >= minWidth * 0.5f;
     }
 
-    /** X-range overlap for multi-line header row matching. */
+    /** X-range overlap for multi-line header row matching (relaxed). */
     private boolean cellsXOverlap(TableCell a, TableCell b) {
         float aLeft = a.x(), aRight = a.x() + a.width();
         float bLeft = b.x(), bRight = b.x() + b.width();
         float overlap = Math.min(aRight, bRight) - Math.max(aLeft, bLeft);
         float minWidth = Math.min(a.width(), b.width());
-        return minWidth > 0 && overlap >= minWidth * 0.5f;
+        return minWidth > 0 && overlap >= minWidth * 0.3f;
     }
 
     /**
@@ -802,16 +888,9 @@ private ContentBlock buildTable(List<StyledLine> tableLines,
                                        List<TableCell> prevRow,
                                        List<Float> zoneYs) {
         if (currRow.isEmpty() || prevRow.isEmpty()) return false;
-        if (!sameZone(prevRow.get(0).y(), currRow.get(0).y(), zoneYs)) return false;
 
         float yGap = Math.abs(currRow.get(0).y() - prevRow.get(0).y());
-        if (yGap > 10.0f) return false;
-
-        int prevTextCount = 0;
-        for (TableCell c : prevRow) if (!c.text().isEmpty()) prevTextCount++;
-        int currTextCount = 0;
-        for (TableCell c : currRow) if (!c.text().isEmpty()) currTextCount++;
-        if (currTextCount >= prevTextCount) return false;
+        if (yGap > 35.0f) return false;
 
         // Collapse when every cell with text in curr has a matching column
         // in prev (by X and gridSpan). Text in prev is NOT required —
@@ -836,25 +915,40 @@ private ContentBlock buildTable(List<StyledLine> tableLines,
     private void mergeRowText(List<TableCell> prevRow, List<TableCell> currRow) {
         for (TableCell curr : currRow) {
             if (curr.text().isEmpty()) continue;
+            // Primary: exact X + gridSpan match
+            int matchIdx = -1;
             for (int i = 0; i < prevRow.size(); i++) {
                 TableCell prev = prevRow.get(i);
                 if (Math.abs(prev.x() - curr.x()) <= 3.0f &&
                     prev.gridSpan() == curr.gridSpan()) {
-                    String merged;
-                    if (prev.text().isEmpty()) {
-                        merged = curr.text();
-                    } else if (prev.text().contains(curr.text())) {
-                        merged = prev.text();
-                    } else {
-                        merged = prev.text() + "\n" + curr.text();
-                    }
-                    prevRow.set(i, new TableCell(
-                            merged, prev.fontName(), prev.fontSize(),
-                            prev.bold(), prev.italic(), prev.color(),
-                            prev.x(), prev.width(), prev.y(),
-                            prev.gridSpan(), null));
+                    matchIdx = i;
                     break;
                 }
+            }
+            // Fallback: X-overlap match (prevents text loss for slightly offset cells)
+            if (matchIdx < 0) {
+                for (int i = 0; i < prevRow.size(); i++) {
+                    if (cellOverlap(prevRow.get(i), curr)) {
+                        matchIdx = i;
+                        break;
+                    }
+                }
+            }
+            if (matchIdx >= 0) {
+                TableCell prev = prevRow.get(matchIdx);
+                String merged;
+                if (prev.text().isEmpty()) {
+                    merged = curr.text();
+                } else if (prev.text().contains(curr.text())) {
+                    merged = prev.text();
+                } else {
+                    merged = prev.text() + "\n" + curr.text();
+                }
+                prevRow.set(matchIdx, new TableCell(
+                        merged, prev.fontName(), prev.fontSize(),
+                        prev.bold(), prev.italic(), prev.color(),
+                        prev.x(), prev.width(), prev.y(),
+                        prev.gridSpan(), null));
             }
         }
     }

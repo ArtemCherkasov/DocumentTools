@@ -99,6 +99,14 @@ public class ListDetector {
                 }
             }
             String remainder = stripped.substring(numM.end()).stripLeading();
+            // Guard: long cell text (>200 chars) is data, not a list item
+            if (stripped.length() > 200) return null;
+            // Guard: if remainder contains newline and text after it also starts
+            // with a numbered pattern, this is multi-row data, not a list
+            if (remainder.contains("\n")) {
+                String afterNewline = remainder.substring(remainder.indexOf('\n') + 1).stripLeading();
+                if (NUMBERED_PATTERN.matcher(afterNewline).find()) return null;
+            }
             if (validNumber && remainder.length() >= 4) {
                 String prefix = "";
                 int start = 1;
@@ -114,7 +122,7 @@ public class ListDetector {
                 } else if (segments.length == 1 && !segments[0].isEmpty()) {
                     start = Integer.parseInt(segments[0]);
                 }
-                if (start <= 30) {
+                if (start <= 20) {
                     boolean remainderHasLetter = false;
                     for (int ci = 0; ci < remainder.length(); ci++) {
                         if (Character.isLetter(remainder.charAt(ci))) {
