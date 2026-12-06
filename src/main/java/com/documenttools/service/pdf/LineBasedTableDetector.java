@@ -78,7 +78,46 @@ public class LineBasedTableDetector {
             }
 
             if (endIdx > lineIdx) {
-                List<StyledLine> tableLines = new ArrayList<>(lines.subList(lineIdx, endIdx));
+                List<StyledLine> allTableLines = new ArrayList<>(lines.subList(lineIdx, endIdx));
+                // Separate non-table lines (labels/paragraphs within the region
+                // that span the full table width — not part of the columnar structure)
+                List<StyledLine> nonTableLines = new ArrayList<>();
+                List<StyledLine> actualTableLines = new ArrayList<>();
+                float tblLeft = gridX.get(0);
+                float tblRight = gridX.get(gridX.size() - 1);
+                float tblWidth = tblRight - tblLeft;
+                for (StyledLine sl : allTableLines) {
+                    if (sl.fragments().isEmpty()) {
+                        actualTableLines.add(sl);
+                        continue;
+                    }
+                    float fragMinX = Float.MAX_VALUE, fragMaxX = Float.MIN_VALUE;
+                    int textFragCount = 0;
+                    for (StyledFragment f : sl.fragments()) {
+                        if (f.text() == null || f.text().isEmpty()) continue;
+                        fragMinX = Math.min(fragMinX, f.x());
+                        fragMaxX = Math.max(fragMaxX, f.x() + f.width());
+                        textFragCount++;
+                    }
+                    if (textFragCount == 0) {
+                        actualTableLines.add(sl);
+                        continue;
+                    }
+                    float textSpan = fragMaxX - fragMinX;
+                    // Non-table line: single text fragment spanning >75% of table width,
+                    // or text starting before the table's left boundary
+                    boolean isNonTable = (textFragCount <= 2 && textSpan > tblWidth * 0.75f)
+                            || (fragMinX < tblLeft - 5.0f);
+                    if (isNonTable) {
+                        nonTableLines.add(sl);
+                    } else {
+                        actualTableLines.add(sl);
+                    }
+                }
+                if (!nonTableLines.isEmpty()) {
+                    result.addAll(linesToTextBlocks(nonTableLines, column));
+                }
+                List<StyledLine> tableLines = actualTableLines;
                 ContentBlock tableBlock = buildTable(tableLines, gridX, colBoundaries, gridColumnCount,
                         region.rowYs(), segments.verticals(), region);
                 if (tableBlock != null) {
@@ -191,7 +230,8 @@ public class LineBasedTableDetector {
             }
         }
 
-        return trySplitRegions(regions, segments);
+        List<TableRegion> splitRegions = trySplitRegions(regions, segments);
+        return splitRegions;
     }
 
     private List<TableRegion> trySplitRegions(List<TableRegion> regions, PageSegments segments) {
@@ -319,7 +359,7 @@ private ContentBlock buildTable(List<StyledLine> tableLines,
                                      List<PageSegments.VerticalSegment> verticals,
                                      TableRegion region) {
 
-        float headerYBottom = detectHeaderZone(verticals, region, rowYs);
+        float headerYBottom = detectHeaderZone(verticals, region, rowYs, tableLines);
 
         List<List<TableCell>> rows;
 
@@ -415,7 +455,8 @@ private ContentBlock buildTable(List<StyledLine> tableLines,
      */
     private float detectHeaderZone(List<PageSegments.VerticalSegment> verticals,
                                     TableRegion region,
-                                    List<Float> rowYs) {
+                                    List<Float> rowYs,
+                                    List<StyledLine> tableLines) {
         if (rowYs == null || rowYs.size() < 4) return region.yTop;
 
         float regionHeight = region.yBottom - region.yTop;
@@ -431,7 +472,74 @@ private ContentBlock buildTable(List<StyledLine> tableLines,
         }
         if (maxActive < 6) return region.yTop;
 
-        // Primary: look for transition from few verticals to many
+        // Text-gap approach: find the largest Y gap between consecutive text lines
+        // in the upper third of the table. The header/body boundary is often a
+        // gap larger than the typical line height.
+        if (tableLines != null && tableLines.size() > 4) {
+            List<StyledLine> sortedLines = new ArrayList<>(tableLines);
+            sortedLines.sort((a, b) -> Float.compare(a.y(), b.y()));
+            // Only look at the upper 50% of the table for header boundary
+            float upperLimit = region.yTop + regionHeight * 0.5f;
+            float bestGapY = region.yTop;
+            float bestGap = 0;
+            for (int i = 1; i < sortedLines.size(); i++) {
+                float yPrev = sortedLines.get(i - 1).y();
+                float yCurr = sortedLines.get(i).y();
+                if (yCurr > upperLimit) break;
+                float gap = yCurr - yPrev;
+                // Look for gaps > 12pt (slightly larger than typical line height)
+                if (gap > 12.0f && yCurr > region.yTop + 10.0f && gap > bestGap) {
+                    bestGap = gap;
+                    bestGapY = yCurr;
+                }
+            }
+            if (bestGapY > region.yTop + 10.0f && bestGapY < region.yBottom - 20.0f) {
+                return bestGapY;
+            }
+        }
+
+        // Fallback (primary for ЛОССС): find where the set of active X-positions
+        // changes significantly. Use best-match (largest symDiff) not first.
+        float bestSymY = region.yTop;
+        int bestSymDiff = 0;
+        for (int i = 2; i < sortedYs.size() - 1; i++) {
+            float y = sortedYs.get(i);
+            float midAbove = (sortedYs.get(i - 1) + y) / 2.0f;
+            float midBelow = (y + sortedYs.get(i + 1)) / 2.0f;
+            Set<Float> xAbove = activeXSet(verticals, midAbove);
+            Set<Float> xBelow = activeXSet(verticals, midBelow);
+            int symDiff = symmetricDifference(xAbove, xBelow);
+            if (symDiff >= 3
+                    && y > region.yTop + 5.0f && y < region.yBottom - 20.0f) {
+                if (symDiff > bestSymDiff) {
+                    bestSymDiff = symDiff;
+                    bestSymY = y;
+                }
+            }
+        }
+        if (bestSymY > region.yTop) return bestSymY;
+
+        // Header-specific verticals: short verticals that don't span the full
+        // table height define the header zone. Their max Y1 is the header boundary.
+        float maxShortVertY1 = region.yTop;
+        int shortVertCount = 0;
+        for (PageSegments.VerticalSegment vs : verticals) {
+            float vsSpan = vs.y1() - vs.y0();
+            if (vs.y0() >= region.yTop - 5.0f && vs.y1() <= region.yBottom + 5.0f
+                    && vsSpan < regionHeight * 0.4f && vsSpan > 10.0f) {
+                maxShortVertY1 = Math.max(maxShortVertY1, vs.y1());
+                shortVertCount++;
+            }
+        }
+        if (shortVertCount >= 3 && maxShortVertY1 > region.yTop + 10.0f
+                && maxShortVertY1 < region.yBottom - 20.0f) {
+            return maxShortVertY1;
+        }
+
+        // Primary: look for transition from few verticals to many.
+        // Find the match with the largest countBelow - countAbove (most significant transition).
+        float bestY = region.yTop;
+        int bestDiff = 0;
         for (int i = 1; i < sortedYs.size(); i++) {
             float y = sortedYs.get(i);
             float midAbove = (sortedYs.get(i - 1) + y) / 2.0f;
@@ -441,24 +549,15 @@ private ContentBlock buildTable(List<StyledLine> tableLines,
 
             if (countBelow >= maxActive * 0.55f && countAbove < maxActive * 0.75f) {
                 if (y > region.yTop + 5.0f && y < region.yBottom - 20.0f) {
-                    return y;
+                    int diff = countBelow - countAbove;
+                    if (diff > bestDiff) {
+                        bestDiff = diff;
+                        bestY = y;
+                    }
                 }
             }
         }
-
-        // Fallback: find where the set of active X-positions changes by >= 2
-        for (int i = 2; i < sortedYs.size() - 1; i++) {
-            float y = sortedYs.get(i);
-            float midAbove = (sortedYs.get(i - 1) + y) / 2.0f;
-            float midBelow = (y + sortedYs.get(i + 1)) / 2.0f;
-            Set<Float> xAbove = activeXSet(verticals, midAbove);
-            Set<Float> xBelow = activeXSet(verticals, midBelow);
-            int symDiff = symmetricDifference(xAbove, xBelow);
-            if (symDiff >= 2 && xBelow.size() > xAbove.size()
-                    && y > region.yTop + 5.0f && y < region.yBottom - 20.0f) {
-                return y;
-            }
-        }
+        if (bestY > region.yTop) return bestY;
 
         return region.yTop;
     }
@@ -685,7 +784,7 @@ private ContentBlock buildTable(List<StyledLine> tableLines,
                     if (!currHasText) continue;
                     boolean found = false;
                     for (TableCell prev : prevRow) {
-                        if (prev.gridSpan() == curr.gridSpan() && cellsXOverlap(prev, curr)) {
+                        if (cellsXOverlap60(prev, curr)) {
                             found = true;
                             break;
                         }
@@ -700,7 +799,7 @@ private ContentBlock buildTable(List<StyledLine> tableLines,
                         if (curr.text().isEmpty()) continue;
                         for (int i = 0; i < prevRow.size(); i++) {
                             TableCell prev = prevRow.get(i);
-                            if (prev.gridSpan() == curr.gridSpan() && cellsXOverlap(prev, curr)) {
+                            if (cellsXOverlap60(prev, curr)) {
                                 String newText;
                                 if (prev.text().isEmpty()) {
                                     newText = curr.text();
@@ -821,8 +920,8 @@ private ContentBlock buildTable(List<StyledLine> tableLines,
                 int matchedIdx = -1;
                 for (int pc = 0; pc < prevRow.size(); pc++) {
                     TableCell prev = prevRow.get(pc);
-                    if (Math.abs(prev.x() - curr.x()) <= 3.0f &&
-                        prev.gridSpan() == curr.gridSpan()) {
+                    if (Math.abs(prev.x() - curr.x()) <= 5.0f &&
+                        Math.abs(prev.gridSpan() - curr.gridSpan()) <= 1) {
                         matchedIdx = pc;
                         break;
                     }
@@ -864,6 +963,15 @@ private ContentBlock buildTable(List<StyledLine> tableLines,
         float overlap = Math.min(aRight, bRight) - Math.max(aLeft, bLeft);
         float minWidth = Math.min(a.width(), b.width());
         return minWidth > 0 && overlap >= minWidth * 0.3f;
+    }
+
+    /** X-range overlap ≥60% for multi-line header row matching (no gridSpan requirement). */
+    private boolean cellsXOverlap60(TableCell a, TableCell b) {
+        float aLeft = a.x(), aRight = a.x() + a.width();
+        float bLeft = b.x(), bRight = b.x() + b.width();
+        float overlap = Math.min(aRight, bRight) - Math.max(aLeft, bLeft);
+        float minWidth = Math.min(a.width(), b.width());
+        return minWidth > 0 && overlap >= minWidth * 0.6f;
     }
 
     /**

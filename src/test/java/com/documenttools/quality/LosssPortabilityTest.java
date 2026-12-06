@@ -21,6 +21,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * LosssPortabilityTest — converts tmp/losss.pdf via WordService and compares
@@ -60,12 +61,17 @@ class LosssPortabilityTest {
         System.out.println("SequenceMatcher raw  = " + String.format("%.4f", rawScore));
         System.out.println("SequenceMatcher norm = " + String.format("%.4f", normScore));
 
-        // numPr / ilvl distribution
+        // numPr / ilvl distribution + vMerge analysis
         int numPrCount = 0;
         int tableNumPr = 0;
         int literalMarkers = 0;
+        int vmT1Count = 0;
+        int t2Rows = 0;
+        int t2Cols = 0;
+        int t2VmCount = 0;
         Map<Integer, Integer> ilvlDist = new HashMap<>();
         try (XWPFDocument docx = new XWPFDocument(new ByteArrayInputStream(generated))) {
+            List<XWPFTable> tables = docx.getTables();
             for (IBodyElement el : docx.getBodyElements()) {
                 if (el instanceof XWPFParagraph p) {
                     var ctP = p.getCTP();
@@ -100,11 +106,52 @@ class LosssPortabilityTest {
                     }
                 }
             }
+            // vMerge analysis per table
+            for (XWPFTable t : tables) {
+                int gridCols = 0;
+                int vmCount = 0;
+                var ctTbl = t.getCTTbl();
+                if (ctTbl.getTblGrid() != null) {
+                    gridCols = ctTbl.getTblGrid().getGridColList().size();
+                }
+                if (gridCols == 0) {
+                    for (XWPFTableRow row : t.getRows()) {
+                        gridCols = Math.max(gridCols, row.getTableCells().size());
+                    }
+                }
+                for (XWPFTableRow row : t.getRows()) {
+                    for (XWPFTableCell cell : row.getTableCells()) {
+                        var ctTc = cell.getCTTc();
+                        if (ctTc.isSetTcPr() && ctTc.getTcPr().isSetVMerge()) {
+                            vmCount++;
+                        }
+                    }
+                }
+                if (gridCols > 15 && vmT1Count == 0) {
+                    vmT1Count = vmCount;
+                } else if (gridCols <= 15 && t2Rows == 0) {
+                    t2Rows = t.getRows().size();
+                    t2Cols = gridCols;
+                    t2VmCount = vmCount;
+                }
+            }
         }
         System.out.println("numPr count: " + numPrCount);
         System.out.println("ilvl distribution: " + ilvlDist);
         System.out.println("Table numPr count = " + tableNumPr);
         System.out.println("Literal markers in cells = " + literalMarkers);
+        System.out.println("vm T1 count = " + vmT1Count);
+        System.out.println("T2: rows=" + t2Rows + ", cols=" + t2Cols + ", vm=" + t2VmCount);
+
+        // Acceptance thresholds
+        assertTrue(normScore >= 0.50,
+                "SequenceMatcher norm should be >= 0.50, got " + String.format("%.4f", normScore));
+        assertTrue(vmT1Count >= 700 && vmT1Count <= 800,
+                "vm T1 count should be in [700, 800], got " + vmT1Count);
+        assertTrue(t2Rows == 13 && t2Cols == 13,
+                "T2 should be 13x13, got " + t2Rows + "x" + t2Cols);
+        assertTrue(t2VmCount == 0,
+                "T2 vm should be 0, got " + t2VmCount);
     }
 
     private String extractText(byte[] docxBytes) throws Exception {

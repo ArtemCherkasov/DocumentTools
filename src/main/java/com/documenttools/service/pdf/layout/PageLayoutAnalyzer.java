@@ -11,6 +11,8 @@ import com.documenttools.service.pdf.model.PageSegments;
 import com.documenttools.service.pdf.model.Paragraph;
 import com.documenttools.service.pdf.model.StyledFragment;
 import com.documenttools.service.pdf.model.StyledLine;
+import com.documenttools.service.pdf.model.TableCell;
+import com.documenttools.service.pdf.model.TableData;
 import com.documenttools.service.pdf.model.Word;
 import com.documenttools.service.pdf.layout.ListDetector;
 import org.apache.pdfbox.pdmodel.PDDocument;
@@ -153,6 +155,80 @@ public class PageLayoutAnalyzer {
         }
 
         return new AnalyzedPage(pageIndex, margins, headerLines, footerLines, content);
+    }
+
+    private static final float MERGE_Y_TOLERANCE = 3.0f;
+
+    /**
+     * Merge text-branch blocks with line-based blocks: preserve text-branch
+     * ParagraphBlocks whose Y is OUTSIDE table regions, and keep all
+     * line-based blocks (tables + fallback text inside regions).
+     */
+    private List<ContentBlock> mergeTextAndLineBased(List<ContentBlock> textBlocks,
+                                                      List<ContentBlock> lineBased) {
+        List<float[]> tableRanges = tableYRanges(lineBased);
+
+        List<ContentBlock> result = new ArrayList<>();
+
+        // Keep text-branch ParagraphBlocks OUTSIDE table regions
+        for (ContentBlock b : textBlocks) {
+            if (b instanceof ContentBlock.ParagraphBlock pb) {
+                float y = blockY(b);
+                if (!isInsideAnyRange(y, tableRanges)) {
+                    result.add(b);
+                }
+            }
+        }
+
+        // Keep all line-based blocks (tables + text inside regions)
+        result.addAll(lineBased);
+
+        // Sort by Y position
+        result.sort((a, b) -> Float.compare(blockY(a), blockY(b)));
+
+        return result;
+    }
+
+    private float blockY(ContentBlock b) {
+        if (b instanceof ContentBlock.ParagraphBlock pb) {
+            List<StyledLine> lines = pb.paragraph().lines();
+            return lines.isEmpty() ? 0 : lines.get(0).y();
+        } else if (b instanceof ContentBlock.TableBlock tb) {
+            float yMin = Float.MAX_VALUE;
+            for (List<TableCell> row : tb.table().rows()) {
+                for (TableCell cell : row) {
+                    yMin = Math.min(yMin, cell.y());
+                }
+            }
+            return yMin == Float.MAX_VALUE ? 0 : yMin;
+        }
+        return 0;
+    }
+
+    private List<float[]> tableYRanges(List<ContentBlock> blocks) {
+        List<float[]> ranges = new ArrayList<>();
+        for (ContentBlock b : blocks) {
+            if (b instanceof ContentBlock.TableBlock tb) {
+                float yMin = Float.MAX_VALUE, yMax = Float.MIN_VALUE;
+                for (List<TableCell> row : tb.table().rows()) {
+                    for (TableCell cell : row) {
+                        yMin = Math.min(yMin, cell.y());
+                        yMax = Math.max(yMax, cell.y());
+                    }
+                }
+                if (yMin < yMax) {
+                    ranges.add(new float[]{yMin - MERGE_Y_TOLERANCE, yMax + MERGE_Y_TOLERANCE});
+                }
+            }
+        }
+        return ranges;
+    }
+
+    private boolean isInsideAnyRange(float y, List<float[]> ranges) {
+        for (float[] r : ranges) {
+            if (y >= r[0] && y <= r[1]) return true;
+        }
+        return false;
     }
 
 }
