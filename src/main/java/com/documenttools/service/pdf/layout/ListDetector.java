@@ -74,8 +74,11 @@ public class ListDetector {
             }
         }
         // Numbered markers: "1. ", "15.1. ", "3) "
-        // Guard against false positives: dates ("15.01.2024 г."), large numbers,
-        // leading zeros, or too-short remainders are not list markers.
+        // Guard against false positives in table cells: dates, large numbers,
+        // leading zeros, short remainders, "№" prefix, or digit-only remainders.
+        if (stripped.startsWith("\u2116") || stripped.startsWith("No.") || stripped.startsWith("No\u00A0")) {
+            return null;
+        }
         Matcher numM = NUMBERED_PATTERN.matcher(stripped);
         if (numM.find()) {
             String matched = numM.group().strip();
@@ -90,7 +93,7 @@ public class ListDetector {
                 }
             }
             String remainder = stripped.substring(numM.end()).stripLeading();
-            if (validNumber && remainder.length() >= 2) {
+            if (validNumber && remainder.length() >= 4) {
                 String prefix = "";
                 int start = 1;
                 if (segments.length > 1) {
@@ -105,7 +108,15 @@ public class ListDetector {
                 } else if (segments.length == 1 && !segments[0].isEmpty()) {
                     start = Integer.parseInt(segments[0]);
                 }
-                if (start <= 100) {
+                if (start <= 30) {
+                    boolean remainderHasLetter = false;
+                    for (int ci = 0; ci < remainder.length(); ci++) {
+                        if (Character.isLetter(remainder.charAt(ci))) {
+                            remainderHasLetter = true;
+                            break;
+                        }
+                    }
+                    if (!remainderHasLetter) return null;
                     // Guard: if remainder contains another numbered pattern or
                     // bullet marker, this is a multi-item cell — don't strip.
                     if (NUMBERED_ANYWHERE.matcher(remainder).find()

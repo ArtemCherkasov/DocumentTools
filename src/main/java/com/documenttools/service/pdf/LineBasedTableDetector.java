@@ -18,9 +18,9 @@ import java.util.List;
  * LineBasedTableDetector — builds tables from vector line segments extracted
  * from the PDF content stream. Identifies separate table regions from
  * horizontal lines, then for each region uses only the verticals active in
- * that Y range as column boundaries. Row boundaries come from text line Y
- * positions. Cell spans are determined by which verticals are active at each
- * row's Y position.
+ * that Y range as column boundaries. Row boundaries come from horizontal
+ * grid lines (intervals between consecutive horizontals). Cell spans are
+ * determined by which verticals are active at each row's Y position.
  */
 public class LineBasedTableDetector {
 
@@ -29,9 +29,11 @@ public class LineBasedTableDetector {
     private static final float HORIZONTAL_COVERAGE = 0.5f;
     private static final float MIN_TABLE_WIDTH = 50.0f;
     private static final int MIN_TABLE_ROWS = 2;
-    private static final float DOUBLE_BORDER_TOLERANCE = 20.0f;
-    private static final float TABLE_GAP_THRESHOLD = 200.0f;
+    private static final float DOUBLE_BORDER_TOLERANCE = 3.0f;
+    private static final float TABLE_GAP_THRESHOLD = 150.0f;
     private static final float MIN_BAND_HEIGHT = 10.0f;
+    private static final float VSPAN_MIN_FRACTION = 0.35f;
+    private static final float COL_MERGE_SECONDARY = 8.0f;
 
     private final ParagraphMerger merger = new ParagraphMerger();
 
@@ -74,7 +76,7 @@ public class LineBasedTableDetector {
 
             if (endIdx > lineIdx) {
                 List<StyledLine> tableLines = new ArrayList<>(lines.subList(lineIdx, endIdx));
-                ContentBlock tableBlock = buildTable(tableLines, gridX, colBoundaries, gridColumnCount);
+                ContentBlock tableBlock = buildTable(tableLines, gridX, colBoundaries, gridColumnCount, region.rowYs());
                 if (tableBlock != null) {
                     result.add(tableBlock);
                 } else {
@@ -140,7 +142,9 @@ public class LineBasedTableDetector {
         List<Float> fullHorizontals = new ArrayList<>();
         for (PageSegments.HorizontalSegment hs : segments.horizontals()) {
             float coverage = (hs.x1() - hs.x0()) / tableWidth;
-            if (coverage >= HORIZONTAL_COVERAGE) {
+            float threshold = HORIZONTAL_COVERAGE;
+            if (segments.verticals().size() >= 10) threshold = 0.4f;
+            if (coverage >= threshold) {
                 fullHorizontals.add(hs.y());
             }
         }
@@ -153,7 +157,7 @@ public class LineBasedTableDetector {
                 yMax = Math.max(yMax, vs.y1());
             }
             if (yMin >= yMax) return List.of();
-            return List.of(new TableRegion(yMin, yMax));
+            return List.of(new TableRegion(yMin, yMax, List.of()));
         }
 
         List<Float> clustered = clusterHorizontals(fullHorizontals);
@@ -167,7 +171,8 @@ public class LineBasedTableDetector {
                     float yTop = clustered.get(bandStart);
                     float yBottom = clustered.get(i - 1);
                     if (yBottom - yTop >= MIN_BAND_HEIGHT) {
-                        regions.add(new TableRegion(yTop, yBottom));
+                        List<Float> rowYs = new ArrayList<>(clustered.subList(bandStart, i));
+                        regions.add(new TableRegion(yTop, yBottom, rowYs));
                     }
                 }
                 bandStart = i;
@@ -177,7 +182,8 @@ public class LineBasedTableDetector {
             float yTop = clustered.get(bandStart);
             float yBottom = clustered.get(clustered.size() - 1);
             if (yBottom - yTop >= MIN_BAND_HEIGHT) {
-                regions.add(new TableRegion(yTop, yBottom));
+                List<Float> rowYs = new ArrayList<>(clustered.subList(bandStart, clustered.size()));
+                regions.add(new TableRegion(yTop, yBottom, rowYs));
             }
         }
 
@@ -195,9 +201,12 @@ public class LineBasedTableDetector {
 
     private List<ColBoundary> clusterVerticalsForRegion(List<PageSegments.VerticalSegment> verticals,
                                                          TableRegion region) {
+        float regionHeight = region.yBottom - region.yTop;
         List<PageSegments.VerticalSegment> active = new ArrayList<>();
         for (PageSegments.VerticalSegment vs : verticals) {
             if (vs.y1() >= region.yTop - 5.0f && vs.y0() <= region.yBottom + 5.0f) {
+                float vsSpan = vs.y1() - vs.y0();
+                if (regionHeight > 0 && vsSpan < regionHeight * VSPAN_MIN_FRACTION) continue;
                 active.add(vs);
             }
         }
@@ -217,14 +226,35 @@ public class LineBasedTableDetector {
                 clusters.add(new ColBoundary(vs));
             }
         }
+
+        clusters = secondaryMergeClusters(clusters);
+
         return clusters;
+    }
+
+    private List<ColBoundary> secondaryMergeClusters(List<ColBoundary> clusters) {
+        if (clusters.size() <= 1) return clusters;
+        List<ColBoundary> merged = new ArrayList<>();
+        for (ColBoundary cb : clusters) {
+            boolean absorbed = false;
+            for (ColBoundary existing : merged) {
+                if (Math.abs(existing.x - cb.x) <= COL_MERGE_SECONDARY) {
+                    for (PageSegments.VerticalSegment vs : cb.segs) existing.addSegment(vs);
+                    absorbed = true;
+                    break;
+                }
+            }
+            if (!absorbed) merged.add(cb);
+        }
+        return merged;
     }
 
     private ContentBlock buildTable(List<StyledLine> tableLines,
                                      List<Float> gridX,
                                      List<ColBoundary> colBoundaries,
-                                     int gridColumnCount) {
-        List<List<StyledLine>> rowGroups = groupLinesByY(tableLines);
+                                     int gridColumnCount,
+                                     List<Float> rowYs) {
+        List<List<StyledLine>> rowGroups = groupLinesByGridRows(tableLines, rowYs);
         if (rowGroups.size() < MIN_TABLE_ROWS) return null;
 
         List<List<TableCell>> rows = new ArrayList<>();
@@ -354,6 +384,62 @@ public class LineBasedTableDetector {
         return groups;
     }
 
+    /**
+     * Group text lines into rows based on horizontal grid line positions.
+     * Horizontal lines act as hard group boundaries — text cannot cross them.
+     * Within each group, text lines are subdivided by Y position.
+     * Falls back to groupLinesByY when grid horizontals are insufficient.
+     */
+    private List<List<StyledLine>> groupLinesByGridRows(List<StyledLine> lines,
+                                                         List<Float> rowYs) {
+        if (rowYs == null || rowYs.size() < 2) {
+            return groupLinesByY(lines);
+        }
+
+        List<Float> sortedYs = new ArrayList<>(rowYs);
+        sortedYs.sort(Float::compare);
+
+        int numIntervals = sortedYs.size() - 1;
+        List<List<StyledLine>> intervalLines = new ArrayList<>();
+        for (int i = 0; i < numIntervals; i++) {
+            intervalLines.add(new ArrayList<>());
+        }
+
+        for (StyledLine line : lines) {
+            float y = line.y();
+            int bestInterval = -1;
+            for (int i = 0; i < numIntervals; i++) {
+                float yTop = sortedYs.get(i);
+                float yBottom = sortedYs.get(i + 1);
+                if (y >= yTop - ROW_Y_TOLERANCE && y < yBottom + ROW_Y_TOLERANCE) {
+                    bestInterval = i;
+                    break;
+                }
+            }
+            if (bestInterval < 0) {
+                float bestDist = Float.MAX_VALUE;
+                for (int i = 0; i < numIntervals; i++) {
+                    float mid = (sortedYs.get(i) + sortedYs.get(i + 1)) / 2.0f;
+                    float dist = Math.abs(y - mid);
+                    if (dist < bestDist) {
+                        bestDist = dist;
+                        bestInterval = i;
+                    }
+                }
+            }
+            if (bestInterval >= 0) {
+                intervalLines.get(bestInterval).add(line);
+            }
+        }
+
+        List<List<StyledLine>> result = new ArrayList<>();
+        for (List<StyledLine> interval : intervalLines) {
+            if (interval.isEmpty()) continue;
+            result.addAll(groupLinesByY(interval));
+        }
+        return result;
+    }
+
     private List<Float> clusterHorizontals(List<Float> horizontals) {
         List<Float> clusters = new ArrayList<>();
         for (float y : horizontals) {
@@ -401,5 +487,5 @@ public class LineBasedTableDetector {
         }
     }
 
-    private record TableRegion(float yTop, float yBottom) {}
+    private record TableRegion(float yTop, float yBottom, List<Float> rowYs) {}
 }
