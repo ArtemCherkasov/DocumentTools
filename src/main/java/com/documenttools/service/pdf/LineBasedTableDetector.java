@@ -398,6 +398,7 @@ private ContentBlock buildTable(List<StyledLine> tableLines,
             rows = collapseContinuationRows(rows, rowYs);
             rows = collapseContinuationRows(rows, rowYs);
             rows = collapseContinuationRows(rows, rowYs);
+            rows = collapseContinuationRows(rows, rowYs);
         }
         return rows;
     }
@@ -438,7 +439,7 @@ private ContentBlock buildTable(List<StyledLine> tableLines,
             int countBelow = countActiveVerticals(verticals, midBelow);
             int countAbove = countActiveVerticals(verticals, midAbove);
 
-            if (countBelow >= maxActive * 0.6f && countAbove < maxActive * 0.7f) {
+            if (countBelow >= maxActive * 0.55f && countAbove < maxActive * 0.75f) {
                 if (y > region.yTop + 5.0f && y < region.yBottom - 20.0f) {
                     return y;
                 }
@@ -521,9 +522,10 @@ private ContentBlock buildTable(List<StyledLine> tableLines,
             }
         }
 
-        // Header verticals use tighter merge tolerance — distinct header
-        // verticals (e.g. 161.7, 347.7, 436.5, 533) must not be merged.
-        return clusters;
+        // Apply secondary merge to deduplicate double-border verticals.
+        // Distinct header verticals (161.7, 347.7, 436.5, 533) are >8pt apart
+        // and will not be merged.
+        return secondaryMergeClusters(clusters);
     }
 
     /**
@@ -549,11 +551,12 @@ private ContentBlock buildTable(List<StyledLine> tableLines,
         for (List<StyledLine> yGroup : yGroups) {
             float rowY = yGroup.get(0).y();
 
+            // Use ALL header boundaries as active — the header grid is defined
+            // by all header verticals, not just those active at a specific Y.
+            // Short header verticals may not span every text line's Y.
             List<Integer> activeIdx = new ArrayList<>();
             for (int gi = 1; gi < headerBounds.size() - 1; gi++) {
-                if (headerBounds.get(gi).isActiveAt(rowY)) {
-                    activeIdx.add(gi);
-                }
+                activeIdx.add(gi);
             }
 
             List<StyledFragment> allFrags = new ArrayList<>();
@@ -701,6 +704,8 @@ private ContentBlock buildTable(List<StyledLine> tableLines,
                                 String newText;
                                 if (prev.text().isEmpty()) {
                                     newText = curr.text();
+                                } else if (prev.text().endsWith("-")) {
+                                    newText = prev.text().substring(0, prev.text().length() - 1) + curr.text();
                                 } else if (prev.text().contains(curr.text())) {
                                     newText = prev.text();
                                 } else {
@@ -806,36 +811,39 @@ private ContentBlock buildTable(List<StyledLine> tableLines,
     private void detectVMerge(List<List<TableCell>> rows, List<Float> zoneYs) {
         for (int r = 1; r < rows.size(); r++) {
             List<TableCell> currRow = rows.get(r);
+            List<TableCell> prevRow = rows.get(r - 1);
             for (int cc = 0; cc < currRow.size(); cc++) {
                 TableCell curr = currRow.get(cc);
                 if (!curr.text().isEmpty()) continue;
                 if ("continue".equals(curr.vMerge())) continue;
 
-                for (int pr = r - 1; pr >= 0; pr--) {
-                    List<TableCell> prevRow = rows.get(pr);
-                    TableCell found = null;
-                    int foundIdx = -1;
-                    for (int pc = 0; pc < prevRow.size(); pc++) {
-                        TableCell prev = prevRow.get(pc);
-                        if (prev.text().isEmpty()) continue;
-                        if (cellOverlap(prev, curr)) {
-                            found = prev;
-                            foundIdx = pc;
-                            break;
-                        }
-                    }
-                    if (found != null) {
-                        // vMerge spans different rows (zones) — don't use sameZone check
-                        if (found.vMerge() == null) {
-                            prevRow.set(foundIdx, new TableCell(found.text(), found.fontName(), found.fontSize(),
-                                    found.bold(), found.italic(), found.color(), found.x(), found.width(),
-                                    found.y(), found.gridSpan(), "restart"));
-                        }
-                        currRow.set(cc, new TableCell(curr.text(), curr.fontName(), curr.fontSize(),
-                                curr.bold(), curr.italic(), curr.color(), curr.x(), curr.width(),
-                                curr.y(), curr.gridSpan(), "continue"));
+                // Find matching cell in IMMEDIATE previous row by X position + gridSpan
+                int matchedIdx = -1;
+                for (int pc = 0; pc < prevRow.size(); pc++) {
+                    TableCell prev = prevRow.get(pc);
+                    if (Math.abs(prev.x() - curr.x()) <= 3.0f &&
+                        prev.gridSpan() == curr.gridSpan()) {
+                        matchedIdx = pc;
                         break;
                     }
+                }
+                if (matchedIdx < 0) continue;
+                TableCell matched = prevRow.get(matchedIdx);
+
+                if (!matched.text().isEmpty() && matched.vMerge() == null) {
+                    // Prev starts a new merge group
+                    prevRow.set(matchedIdx, new TableCell(matched.text(), matched.fontName(),
+                        matched.fontSize(), matched.bold(), matched.italic(), matched.color(),
+                        matched.x(), matched.width(), matched.y(), matched.gridSpan(), "restart"));
+                    currRow.set(cc, new TableCell(curr.text(), curr.fontName(), curr.fontSize(),
+                        curr.bold(), curr.italic(), curr.color(), curr.x(), curr.width(),
+                        curr.y(), curr.gridSpan(), "continue"));
+                } else if ("restart".equals(matched.vMerge()) ||
+                           "continue".equals(matched.vMerge())) {
+                    // Continue an existing merge group
+                    currRow.set(cc, new TableCell(curr.text(), curr.fontName(), curr.fontSize(),
+                        curr.bold(), curr.italic(), curr.color(), curr.x(), curr.width(),
+                        curr.y(), curr.gridSpan(), "continue"));
                 }
             }
         }
@@ -890,7 +898,7 @@ private ContentBlock buildTable(List<StyledLine> tableLines,
         if (currRow.isEmpty() || prevRow.isEmpty()) return false;
 
         float yGap = Math.abs(currRow.get(0).y() - prevRow.get(0).y());
-        if (yGap > 35.0f) return false;
+        if (yGap > 45.0f) return false;
 
         // Collapse when every cell with text in curr has a matching column
         // in prev (by X and gridSpan). Text in prev is NOT required —
@@ -901,7 +909,7 @@ private ContentBlock buildTable(List<StyledLine> tableLines,
             anyText = true;
             boolean foundCol = false;
             for (TableCell prev : prevRow) {
-                if (Math.abs(prev.x() - curr.x()) <= 3.0f &&
+                if (Math.abs(prev.x() - curr.x()) <= 5.0f &&
                     prev.gridSpan() == curr.gridSpan()) {
                     foundCol = true;
                     break;
@@ -919,7 +927,7 @@ private ContentBlock buildTable(List<StyledLine> tableLines,
             int matchIdx = -1;
             for (int i = 0; i < prevRow.size(); i++) {
                 TableCell prev = prevRow.get(i);
-                if (Math.abs(prev.x() - curr.x()) <= 3.0f &&
+                if (Math.abs(prev.x() - curr.x()) <= 5.0f &&
                     prev.gridSpan() == curr.gridSpan()) {
                     matchIdx = i;
                     break;
