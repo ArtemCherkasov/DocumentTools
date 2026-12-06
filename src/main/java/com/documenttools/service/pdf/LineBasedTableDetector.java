@@ -275,6 +275,7 @@ public class LineBasedTableDetector {
             rows.add(row);
         }
 
+        rows = collapseContinuationRows(rows, rowYs);
         detectVMerge(rows, rowYs);
 
         List<Float> columnWidths = new ArrayList<>();
@@ -374,6 +375,85 @@ public class LineBasedTableDetector {
                         }
                         break;
                     }
+                }
+            }
+        }
+    }
+
+    /**
+     * Collapse continuation rows: a row is folded into the previous row when
+     * every cell with text sits in the same column as a cell that ALREADY had
+     * text in the previous row (i.e. no column received NEW content).  The
+     * continuation text is appended to the parent cell with a newline and the
+     * continuation row is removed.  This turns 42-row T2 (with vMerge) into
+     * the reference 13-row table where multi-line text lives inside a single
+     * cell.
+     */
+    private List<List<TableCell>> collapseContinuationRows(List<List<TableCell>> rows,
+                                                             List<Float> zoneYs) {
+        if (rows.size() <= 1) return rows;
+        List<List<TableCell>> result = new ArrayList<>();
+        for (List<TableCell> row : rows) {
+            if (!result.isEmpty()) {
+                List<TableCell> prevRow = result.get(result.size() - 1);
+                if (shouldCollapseRow(row, prevRow, zoneYs)) {
+                    mergeRowText(prevRow, row);
+                    continue;
+                }
+            }
+            result.add(new ArrayList<>(row));
+        }
+        return result;
+    }
+
+    private boolean shouldCollapseRow(List<TableCell> currRow,
+                                       List<TableCell> prevRow,
+                                       List<Float> zoneYs) {
+        if (currRow.isEmpty() || prevRow.isEmpty()) return false;
+        if (!sameZone(prevRow.get(0).y(), currRow.get(0).y(), zoneYs)) return false;
+
+        float yGap = Math.abs(currRow.get(0).y() - prevRow.get(0).y());
+        if (yGap > 10.0f) return false;
+
+        int prevTextCount = 0;
+        for (TableCell c : prevRow) if (!c.text().isEmpty()) prevTextCount++;
+        int currTextCount = 0;
+        for (TableCell c : currRow) if (!c.text().isEmpty()) currTextCount++;
+        if (yGap >= 7.0f && currTextCount >= prevTextCount) return false;
+
+        boolean anyText = false;
+        for (TableCell curr : currRow) {
+            if (curr.text().isEmpty()) continue;
+            anyText = true;
+            boolean prevHasText = false;
+            for (TableCell prev : prevRow) {
+                if (Math.abs(prev.x() - curr.x()) <= 3.0f &&
+                    prev.gridSpan() == curr.gridSpan()) {
+                    prevHasText = !prev.text().isEmpty();
+                    break;
+                }
+            }
+            if (!prevHasText) return false;
+        }
+        return anyText;
+    }
+
+    private void mergeRowText(List<TableCell> prevRow, List<TableCell> currRow) {
+        for (TableCell curr : currRow) {
+            if (curr.text().isEmpty()) continue;
+            for (int i = 0; i < prevRow.size(); i++) {
+                TableCell prev = prevRow.get(i);
+                if (Math.abs(prev.x() - curr.x()) <= 3.0f &&
+                    prev.gridSpan() == curr.gridSpan()) {
+                    String merged = prev.text().isEmpty()
+                            ? curr.text()
+                            : prev.text() + "\n" + curr.text();
+                    prevRow.set(i, new TableCell(
+                            merged, prev.fontName(), prev.fontSize(),
+                            prev.bold(), prev.italic(), prev.color(),
+                            prev.x(), prev.width(), prev.y(),
+                            prev.gridSpan(), null));
+                    break;
                 }
             }
         }

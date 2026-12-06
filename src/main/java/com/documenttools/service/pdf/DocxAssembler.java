@@ -713,17 +713,24 @@ public class DocxAssembler {
                         }
                     }
                     if (!midMarkerSplit) {
-                        cellText = normalizeFragmentText(cellText);
-
-                        StyledFragment frag = new StyledFragment(
-                                cellText, cell.fontName(), cell.fontSize(),
-                                cell.bold(), cell.italic(), cell.color(),
-                                cell.x(), cell.width());
-                        Hyperlink link = findHyperlink(frag, cell.y(), pageHyperlinks);
-                        if (link != null) {
-                            createHyperlinkRun(docx, cp, cellText, frag, link);
-                        } else if (!tryLinkify(docx, cp, cellText, frag)) {
-                            addStyledRun(cp, frag, cellText);
+                        String[] cellLines = cellText.split("\n", -1);
+                        for (int cli = 0; cli < cellLines.length; cli++) {
+                            String lineText = normalizeFragmentText(cellLines[cli]);
+                            if (lineText.isEmpty()) continue;
+                            if (cli > 0) {
+                                XWPFRun br = cp.createRun();
+                                br.addBreak();
+                            }
+                            StyledFragment frag = new StyledFragment(
+                                    lineText, cell.fontName(), cell.fontSize(),
+                                    cell.bold(), cell.italic(), cell.color(),
+                                    cell.x(), cell.width());
+                            Hyperlink link = findHyperlink(frag, cell.y(), pageHyperlinks);
+                            if (link != null) {
+                                createHyperlinkRun(docx, cp, lineText, frag, link);
+                            } else if (!tryLinkify(docx, cp, lineText, frag)) {
+                                addStyledRun(cp, frag, lineText);
+                            }
                         }
                     }
                 } else {
