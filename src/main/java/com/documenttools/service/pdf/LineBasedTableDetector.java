@@ -324,9 +324,9 @@ private ContentBlock buildTable(List<StyledLine> tableLines,
         List<List<TableCell>> rows;
 
         if (headerYBottom > region.yTop + 1.0f) {
-            List<ColBoundary> headerBounds = filterHeaderBounds(colBoundaries, region.yTop, headerYBottom);
+            List<ColBoundary> headerBounds = clusterHeaderVerticals(verticals, region.yTop, headerYBottom);
 
-            boolean useHeader = headerBounds.size() >= 5 && headerBounds.size() < colBoundaries.size() - 2;
+            boolean useHeader = headerBounds.size() >= 3 && headerBounds.size() < colBoundaries.size();
 
             if (useHeader) {
                 List<StyledLine> headerLines = new ArrayList<>();
@@ -447,20 +447,38 @@ private ContentBlock buildTable(List<StyledLine> tableLines,
     }
 
     /**
-     * Filter body column boundaries to those active in the header zone.
-     * The active boundaries define header cell edges; inactive ones create
-     * span-header cells (gridSpan > 1).
+     * Cluster ALL verticals active in the header zone — including short
+     * header-specific verticals that are filtered out by VSPAN_MIN_FRACTION
+     * in clusterVerticalsForRegion.  These short verticals define the
+     * header grid (e.g. at X=161.7, 347.7, 436.5, 533) and must be
+     * included to correctly assign header text to cells.
      */
-    private List<ColBoundary> filterHeaderBounds(List<ColBoundary> bodyBounds,
-                                                 float headerYTop, float headerYBottom) {
-        float headerMidY = (headerYTop + headerYBottom) / 2.0f;
-        List<ColBoundary> active = new ArrayList<>();
-        for (ColBoundary cb : bodyBounds) {
-            if (cb.isActiveAt(headerMidY)) {
-                active.add(cb);
+    private List<ColBoundary> clusterHeaderVerticals(List<PageSegments.VerticalSegment> verticals,
+                                                     float headerYTop, float headerYBottom) {
+        List<PageSegments.VerticalSegment> active = new ArrayList<>();
+        for (PageSegments.VerticalSegment vs : verticals) {
+            if (vs.y1() >= headerYTop - 5.0f && vs.y0() <= headerYBottom + 5.0f) {
+                active.add(vs);
             }
         }
-        return active;
+        active.sort((a, b) -> Float.compare(a.x(), b.x()));
+
+        List<ColBoundary> clusters = new ArrayList<>();
+        for (PageSegments.VerticalSegment vs : active) {
+            boolean absorbed = false;
+            for (ColBoundary cb : clusters) {
+                if (Math.abs(cb.x - vs.x()) <= COL_CLUSTER_TOLERANCE) {
+                    cb.addSegment(vs);
+                    absorbed = true;
+                    break;
+                }
+            }
+            if (!absorbed) {
+                clusters.add(new ColBoundary(vs));
+            }
+        }
+
+        return secondaryMergeClusters(clusters);
     }
 
     /**
@@ -501,17 +519,18 @@ private ContentBlock buildTable(List<StyledLine> tableLines,
             List<TableCell> row = new ArrayList<>();
             int prevGi = 0;
 
+            Set<StyledFragment> assigned = new HashSet<>();
             if (activeIdx.isEmpty()) {
                 row.add(buildHeaderCell(allFrags, headerGridX, 0, headerGridX.size() - 1,
-                        bodyGridX, bodyGridColumnCount, rowY));
+                        bodyGridX, bodyGridColumnCount, rowY, assigned));
             } else {
                 for (int gi : activeIdx) {
                     row.add(buildHeaderCell(allFrags, headerGridX, prevGi, gi,
-                            bodyGridX, bodyGridColumnCount, rowY));
+                            bodyGridX, bodyGridColumnCount, rowY, assigned));
                     prevGi = gi;
                 }
                 row.add(buildHeaderCell(allFrags, headerGridX, prevGi, headerGridX.size() - 1,
-                        bodyGridX, bodyGridColumnCount, rowY));
+                        bodyGridX, bodyGridColumnCount, rowY, assigned));
             }
 
             headerRows.add(row);
@@ -541,15 +560,18 @@ private ContentBlock buildTable(List<StyledLine> tableLines,
                                        int startCol, int endCol,
                                        List<Float> bodyGridX,
                                        int bodyGridColumnCount,
-                                       float rowY) {
+                                       float rowY,
+                                       Set<StyledFragment> assigned) {
         float cellLeft = headerGridX.get(startCol);
         float cellRight = headerGridX.get(endCol);
 
         List<StyledFragment> cellFrags = new ArrayList<>();
         for (StyledFragment f : allFrags) {
+            if (assigned.contains(f)) continue;
             float fragCenter = f.x() + f.width() / 2.0f;
             if (fragCenter >= cellLeft - 1.0f && fragCenter < cellRight + 1.0f) {
                 cellFrags.add(f);
+                assigned.add(f);
             }
         }
         cellFrags.sort((a, b) -> Float.compare(a.x(), b.x()));
@@ -595,8 +617,7 @@ private ContentBlock buildTable(List<StyledLine> tableLines,
                     if (!currHasText) continue;
                     boolean found = false;
                     for (TableCell prev : prevRow) {
-                        if (Math.abs(prev.x() - curr.x()) <= 3.0f &&
-                            Math.abs(prev.width() - curr.width()) <= 5.0f) {
+                        if (prev.gridSpan() == curr.gridSpan() && cellsXOverlap(prev, curr)) {
                             found = true;
                             break;
                         }
@@ -611,8 +632,7 @@ private ContentBlock buildTable(List<StyledLine> tableLines,
                         if (curr.text().isEmpty()) continue;
                         for (int i = 0; i < prevRow.size(); i++) {
                             TableCell prev = prevRow.get(i);
-                            if (Math.abs(prev.x() - curr.x()) <= 3.0f &&
-                                Math.abs(prev.width() - curr.width()) <= 5.0f) {
+                            if (prev.gridSpan() == curr.gridSpan() && cellsXOverlap(prev, curr)) {
                                 String newText;
                                 if (prev.text().isEmpty()) {
                                     newText = curr.text();
@@ -649,32 +669,36 @@ private ContentBlock buildTable(List<StyledLine> tableLines,
 
         List<TableCell> cells = new ArrayList<>();
         int prevGi = 0;
+        Set<StyledFragment> assigned = new HashSet<>();
 
         if (activeBoundaryIndices.isEmpty()) {
-            cells.add(buildCell(allFrags, gridX, 0, gridColumnCount, rowLines.get(0).y()));
+            cells.add(buildCell(allFrags, gridX, 0, gridColumnCount, rowLines.get(0).y(), assigned));
             return cells;
         }
 
         for (int gi : activeBoundaryIndices) {
-            cells.add(buildCell(allFrags, gridX, prevGi, gi, rowLines.get(0).y()));
+            cells.add(buildCell(allFrags, gridX, prevGi, gi, rowLines.get(0).y(), assigned));
             prevGi = gi;
         }
-        cells.add(buildCell(allFrags, gridX, prevGi, gridColumnCount, rowLines.get(0).y()));
+        cells.add(buildCell(allFrags, gridX, prevGi, gridColumnCount, rowLines.get(0).y(), assigned));
         return cells;
     }
 
     private TableCell buildCell(List<StyledFragment> allFrags,
                                  List<Float> gridX,
                                  int startCol, int endCol,
-                                 float rowY) {
+                                 float rowY,
+                                 Set<StyledFragment> assigned) {
         float cellLeft = gridX.get(startCol);
         float cellRight = gridX.get(endCol);
 
         StringBuilder text = new StringBuilder();
         StyledFragment firstFrag = null;
         for (StyledFragment f : allFrags) {
+            if (assigned.contains(f)) continue;
             float fragCenter = f.x() + f.width() / 2.0f;
             if (fragCenter >= cellLeft - 1.0f && fragCenter < cellRight + 1.0f) {
+                assigned.add(f);
                 if (text.length() > 0) text.append(' ');
                 text.append(f.text());
                 if (firstFrag == null) firstFrag = f;
@@ -732,6 +756,15 @@ private ContentBlock buildTable(List<StyledLine> tableLines,
     }
 
     private boolean cellOverlap(TableCell a, TableCell b) {
+        float aLeft = a.x(), aRight = a.x() + a.width();
+        float bLeft = b.x(), bRight = b.x() + b.width();
+        float overlap = Math.min(aRight, bRight) - Math.max(aLeft, bLeft);
+        float minWidth = Math.min(a.width(), b.width());
+        return minWidth > 0 && overlap >= minWidth * 0.5f;
+    }
+
+    /** X-range overlap for multi-line header row matching. */
+    private boolean cellsXOverlap(TableCell a, TableCell b) {
         float aLeft = a.x(), aRight = a.x() + a.width();
         float bLeft = b.x(), bRight = b.x() + b.width();
         float overlap = Math.min(aRight, bRight) - Math.max(aLeft, bLeft);
