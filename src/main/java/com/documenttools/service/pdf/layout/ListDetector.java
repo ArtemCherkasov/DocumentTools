@@ -82,6 +82,12 @@ public class ListDetector {
         Matcher numM = NUMBERED_PATTERN.matcher(stripped);
         if (numM.find()) {
             String matched = numM.group().strip();
+            // In table cells, require a separator (.) or ) after the number.
+            // Bare "1 text" / "2 text" is data, not a list marker.
+            char lastChar = matched.charAt(matched.length() - 1);
+            if (lastChar != '.' && lastChar != ')') {
+                return null;
+            }
             String numPart = matched.replaceAll("[.)\\s]+$", "");
             String[] segments = numPart.split("\\.");
             boolean validNumber = segments.length <= 4;

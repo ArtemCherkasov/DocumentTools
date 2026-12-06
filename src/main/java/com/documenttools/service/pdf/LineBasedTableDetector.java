@@ -12,7 +12,9 @@ import com.documenttools.service.pdf.model.TableCell;
 import com.documenttools.service.pdf.model.TableData;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * LineBasedTableDetector — builds tables from vector line segments extracted
@@ -254,7 +256,7 @@ public class LineBasedTableDetector {
                                      List<ColBoundary> colBoundaries,
                                      int gridColumnCount,
                                      List<Float> rowYs) {
-        List<List<StyledLine>> rowGroups = groupLinesByGridRows(tableLines, rowYs);
+        List<List<StyledLine>> rowGroups = groupLinesByGridRows(tableLines, rowYs, gridX);
         if (rowGroups.size() < MIN_TABLE_ROWS) return null;
 
         List<List<TableCell>> rows = new ArrayList<>();
@@ -318,7 +320,7 @@ public class LineBasedTableDetector {
         StyledFragment firstFrag = null;
         for (StyledFragment f : allFrags) {
             float fragCenter = f.x() + f.width() / 2.0f;
-            if (fragCenter >= cellLeft - 2.0f && fragCenter < cellRight - 1.0f) {
+            if (fragCenter >= cellLeft - 2.0f && fragCenter < cellRight + 0.5f) {
                 if (text.length() > 0) text.append(' ');
                 text.append(f.text());
                 if (firstFrag == null) firstFrag = f;
@@ -385,13 +387,45 @@ public class LineBasedTableDetector {
     }
 
     /**
+     * Sliding-window Y grouping: a line joins the current group if its Y is
+     * within tolerance of the PREVIOUS line (not the first). This correctly
+     * groups multi-line text (line height ≈ tolerance) while separating
+     * different rows (row height > tolerance).
+     */
+    private List<List<StyledLine>> groupLinesByYSliding(List<StyledLine> lines,
+                                                         float tolerance) {
+        List<StyledLine> sorted = new ArrayList<>(lines);
+        sorted.sort((a, b) -> Float.compare(a.y(), b.y()));
+        List<List<StyledLine>> groups = new ArrayList<>();
+        List<StyledLine> current = new ArrayList<>();
+        float lastY = 0;
+        for (StyledLine line : sorted) {
+            if (current.isEmpty()) {
+                current.add(line);
+                lastY = line.y();
+            } else if (line.y() - lastY <= tolerance) {
+                current.add(line);
+                lastY = line.y();
+            } else {
+                groups.add(current);
+                current = new ArrayList<>();
+                current.add(line);
+                lastY = line.y();
+            }
+        }
+        if (!current.isEmpty()) groups.add(current);
+        return groups;
+    }
+
+    /**
      * Group text lines into rows based on horizontal grid line positions.
      * Horizontal lines act as hard group boundaries — text cannot cross them.
      * Within each group, text lines are subdivided by Y position.
      * Falls back to groupLinesByY when grid horizontals are insufficient.
      */
     private List<List<StyledLine>> groupLinesByGridRows(List<StyledLine> lines,
-                                                         List<Float> rowYs) {
+                                                         List<Float> rowYs,
+                                                         List<Float> gridX) {
         if (rowYs == null || rowYs.size() < 2) {
             return groupLinesByY(lines);
         }
@@ -433,11 +467,61 @@ public class LineBasedTableDetector {
         }
 
         List<List<StyledLine>> result = new ArrayList<>();
-        for (List<StyledLine> interval : intervalLines) {
-            if (interval.isEmpty()) continue;
-            result.addAll(groupLinesByY(interval));
+        for (int i = 0; i < numIntervals; i++) {
+            List<StyledLine> interval = intervalLines.get(i);
+            if (interval.isEmpty()) {
+                float midY = (sortedYs.get(i) + sortedYs.get(i + 1)) / 2.0f;
+                List<StyledLine> synth = new ArrayList<>();
+                synth.add(new StyledLine(List.of(), 0f, 0f, midY));
+                result.add(synth);
+                continue;
+            }
+            List<List<StyledLine>> yGroups = groupLinesByY(interval);
+            result.addAll(mergeMultiLineGroups(yGroups, gridX));
         }
         return result;
+    }
+
+    /**
+     * Merge adjacent Y-groups where the lower group's columns are a proper
+     * subset of the upper group's — this is multi-line text within the same
+     * cell(s), not a separate row.
+     */
+    private List<List<StyledLine>> mergeMultiLineGroups(List<List<StyledLine>> yGroups,
+                                                          List<Float> gridX) {
+        if (yGroups.size() <= 1) return yGroups;
+        List<List<StyledLine>> merged = new ArrayList<>();
+        for (List<StyledLine> group : yGroups) {
+            if (!merged.isEmpty()) {
+                List<StyledLine> prevGroup = merged.get(merged.size() - 1);
+                Set<Integer> prevCols = computeColumnIndices(prevGroup, gridX);
+                Set<Integer> currCols = computeColumnIndices(group, gridX);
+                if (!currCols.isEmpty() && prevCols.containsAll(currCols)
+                        && currCols.size() < prevCols.size()) {
+                    prevGroup.addAll(group);
+                    continue;
+                }
+            }
+            merged.add(new ArrayList<>(group));
+        }
+        return merged;
+    }
+
+    private Set<Integer> computeColumnIndices(List<StyledLine> group, List<Float> gridX) {
+        Set<Integer> cols = new HashSet<>();
+        for (StyledLine sl : group) {
+            for (StyledFragment f : sl.fragments()) {
+                if (f.text() == null || f.text().isEmpty()) continue;
+                float fragCenter = f.x() + f.width() / 2.0f;
+                for (int gi = 0; gi < gridX.size() - 1; gi++) {
+                    if (fragCenter >= gridX.get(gi) - 2.0f && fragCenter < gridX.get(gi + 1) + 0.5f) {
+                        cols.add(gi);
+                        break;
+                    }
+                }
+            }
+        }
+        return cols;
     }
 
     private List<Float> clusterHorizontals(List<Float> horizontals) {
