@@ -160,39 +160,14 @@ public class PageLayoutAnalyzer {
     private static final float MERGE_Y_TOLERANCE = 3.0f;
 
     /**
-     * Merge text-branch blocks with line-based blocks: preserve text-branch
-     * ParagraphBlocks that appear BEFORE the first table (header text that
-     * falls inside the table region but isn't part of the columnar structure).
-     * All line-based blocks are kept as-is.
+     * Merge text-branch blocks with line-based blocks.
+     * detectTables already converts non-table lines to text blocks, so
+     * we only need the line-based output (avoids duplication).
      */
     private List<ContentBlock> mergeTextAndLineBased(List<ContentBlock> textBlocks,
                                                       List<ContentBlock> lineBased) {
-        // Find Y of the first table in line-based blocks
-        float firstTableY = Float.MAX_VALUE;
-        for (ContentBlock b : lineBased) {
-            if (b instanceof ContentBlock.TableBlock) {
-                firstTableY = Math.min(firstTableY, blockY(b));
-            }
-        }
-
-        List<ContentBlock> result = new ArrayList<>();
-
-        // Keep text-branch ParagraphBlocks BEFORE the first table only
-        for (ContentBlock b : textBlocks) {
-            if (b instanceof ContentBlock.ParagraphBlock) {
-                float y = blockY(b);
-                if (y < firstTableY - MERGE_Y_TOLERANCE) {
-                    result.add(b);
-                }
-            }
-        }
-
-        // Keep all line-based blocks
-        result.addAll(lineBased);
-
-        // Sort by Y position
+        List<ContentBlock> result = new ArrayList<>(lineBased);
         result.sort((a, b) -> Float.compare(blockY(a), blockY(b)));
-
         return result;
     }
 

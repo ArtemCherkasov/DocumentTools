@@ -126,7 +126,9 @@ public class LineBasedTableDetector {
                         continue;
                     }
                     float textSpan = fragMaxX - fragMinX;
-                    boolean isNonTable = (textFragCount <= 2 && textSpan > tblWidth * 0.75f)
+                    // With cell-first model, wide multi-word fragments are split
+                    // across cells — only catch truly non-table content.
+                    boolean isNonTable = (textFragCount == 1 && textSpan > tblWidth * 0.95f)
                             || (fragMinX < tblLeft - 5.0f);
                     if (isNonTable) {
                         nonTableLines.add(sl);
@@ -412,7 +414,7 @@ public class LineBasedTableDetector {
     /**
      * Build a table using the cell-first model:
      * 1. Build a grid of cells from X and Y boundary pairs.
-     * 2. Assign text fragments to cells by spatial intersection.
+     * 2. Assign text fragments to cells by bounding-box containment.
      * 3. Expand multi-line cells into DOCX rows with vMerge continuations.
      * 4. Assemble into TableData.
      */
@@ -425,35 +427,27 @@ public class LineBasedTableDetector {
                                     List<PageSegments.VerticalSegment> allVerticals,
                                     List<PageSegments.HorizontalSegment> allHorizontals) {
 
-        // 1. Build cell grid from X and Y boundaries (for column structure)
+        // 1. Build cell grid from X and Y boundaries — cells have real geometry
         List<GridCell> gridCells = buildCellGrid(region, colBoundaries, rowYs, allHorizontals);
         if (gridCells.isEmpty()) {
             return null;
         }
 
-        // 2. Group text lines into rows by Y position (for actual row count)
-        List<Float> xs = new ArrayList<>();
-        for (ColBoundary cb : colBoundaries) xs.add(cb.x);
-        List<List<StyledLine>> textRows = groupTextIntoRows(tableLines, rowYs, colBoundaries);
+        // 2. Assign text fragments to cells by bounding-box containment
+        assignTextToCellsByBorders(gridCells, tableLines);
 
-        // 3. Build cells per text row using active column boundaries
-        List<GridCell> cells = buildCellsFromTextRows(textRows, xs, colBoundaries, region);
+        // 3. Determine number of Y rows from the grid
+        int numYRows = 0;
+        for (GridCell c : gridCells) numYRows = Math.max(numYRows, c.gridRowStart + 1);
 
         // 4. Expand cells into DOCX rows
-        List<List<TableCell>> rows = cellToRows(cells, textRows.size(), gridColumnCount);
+        List<List<TableCell>> rows = cellToRows(gridCells, numYRows, gridColumnCount);
 
         if (rows.size() < MIN_TABLE_ROWS) {
             return null;
         }
 
-        // Sanitary fill-ratio check
-        int filledCells = 0, totalCells = 0;
-        for (var row : rows) { for (var cell : row) { totalCells++; if (!cell.text().isEmpty()) filledCells++; } }
-        double fillRatio = totalCells > 0 ? (double) filledCells / totalCells : 0;
-        // Fill ratio check disabled — cell-first model may have many empty cells
-        // from vMerge continuations, which is expected for wide tables.
-
-        // 4. Assemble column widths
+        // 5. Assemble column widths
         List<Float> columnWidths = new ArrayList<>();
         for (int gi = 0; gi < gridColumnCount; gi++) {
             columnWidths.add(gridX.get(gi + 1) - gridX.get(gi));
@@ -463,114 +457,119 @@ public class LineBasedTableDetector {
     }
 
     /**
-     * Group text lines into rows using horizontal grid lines as zone boundaries.
-     * Within each zone, lines are grouped by Y position (sliding window).
+     * Assign text fragments to cells by bounding-box containment.
+     * <p>
+     * A fragment belongs to a cell if its bounding box is inside the cell's
+     * borders. Fragments spanning multiple cells are split at cell X boundaries.
+     * Fragments outside all cells are dropped (handled as nonTableLines earlier).
      */
-    private List<List<StyledLine>> groupTextIntoRows(List<StyledLine> lines, List<Float> rowYs,
-                                                       List<ColBoundary> colBoundaries) {
-        if (rowYs == null || rowYs.size() < 2) {
-            return groupByYSliding(lines, 14.0f);
-        }
+    private void assignTextToCellsByBorders(List<GridCell> cells, List<StyledLine> tableLines) {
+        float yTol = 2.0f;
 
-        List<Float> sortedYs = new ArrayList<>(rowYs);
-        sortedYs.sort(Float::compare);
+        for (StyledLine sl : tableLines) {
+            float fragY = sl.y();
+            for (StyledFragment f : sl.fragments()) {
+                if (f.text() == null || f.text().isEmpty()) continue;
 
-        int numIntervals = sortedYs.size() - 1;
-        List<List<StyledLine>> intervalLines = new ArrayList<>();
-        for (int i = 0; i < numIntervals; i++) intervalLines.add(new ArrayList<>());
+                float fragX0 = f.x();
+                float fragX1 = f.x() + f.width();
 
-        for (StyledLine line : lines) {
-            float y = line.y();
-            int bestInterval = -1;
-            for (int i = 0; i < numIntervals; i++) {
-                float yTop = sortedYs.get(i);
-                float yBottom = sortedYs.get(i + 1);
-                if (y >= yTop - 2.0f && y < yBottom + 2.0f) {
-                    bestInterval = i;
-                    break;
+                // Find cells whose Y interval contains this fragment
+                List<GridCell> yMatchingCells = new ArrayList<>();
+                for (GridCell cell : cells) {
+                    if (fragY >= cell.yTop - yTol && fragY <= cell.yBottom + yTol) {
+                        yMatchingCells.add(cell);
+                    }
                 }
-            }
-            if (bestInterval < 0) {
-                float bestDist = Float.MAX_VALUE;
-                for (int i = 0; i < numIntervals; i++) {
-                    float mid = (sortedYs.get(i) + sortedYs.get(i + 1)) / 2.0f;
-                    float dist = Math.abs(y - mid);
-                    if (dist < bestDist) { bestDist = dist; bestInterval = i; }
+                if (yMatchingCells.isEmpty()) continue;
+
+                // Find cells whose X interval overlaps the fragment
+                List<GridCell> overlappingCells = new ArrayList<>();
+                for (GridCell cell : yMatchingCells) {
+                    if (fragX0 < cell.xRight && fragX1 > cell.xLeft) {
+                        overlappingCells.add(cell);
+                    }
                 }
-            }
-            if (bestInterval >= 0) intervalLines.get(bestInterval).add(line);
-        }
+                if (overlappingCells.isEmpty()) continue;
 
-        // One row per zone interval — all text in a zone is one row.
-        List<List<StyledLine>> result = new ArrayList<>();
-        for (int i = 0; i < numIntervals; i++) {
-            if (!intervalLines.get(i).isEmpty()) {
-                result.add(intervalLines.get(i));
-            }
-        }
-        return result;
-    }
-
-    private List<List<StyledLine>> groupByYSliding(List<StyledLine> lines, float tolerance) {
-        List<StyledLine> sorted = new ArrayList<>(lines);
-        sorted.sort((a, b) -> Float.compare(a.y(), b.y()));
-        List<List<StyledLine>> groups = new ArrayList<>();
-        List<StyledLine> current = new ArrayList<>();
-        float lastY = 0;
-        for (StyledLine line : sorted) {
-            if (current.isEmpty()) { current.add(line); lastY = line.y(); }
-            else if (line.y() - lastY <= tolerance) { current.add(line); lastY = line.y(); }
-            else { groups.add(current); current = new ArrayList<>(); current.add(line); lastY = line.y(); }
-        }
-        if (!current.isEmpty()) groups.add(current);
-        return groups;
-    }
-
-    /**
-     * Build cells from text rows. For each text row, determine active column
-     * boundaries and create cells with text assigned by X center.
-     */
-    private List<GridCell> buildCellsFromTextRows(List<List<StyledLine>> textRows,
-                                                   List<Float> xs,
-                                                   List<ColBoundary> colBoundaries,
-                                                   TableRegion region) {
-        List<GridCell> cells = new ArrayList<>();
-        for (int rowIdx = 0; rowIdx < textRows.size(); rowIdx++) {
-            List<StyledLine> textRow = textRows.get(rowIdx);
-            float rowY = textRow.get(0).y();
-
-            // Find active boundaries at this row's Y
-            int colStart = 0;
-            for (int xi = 0; xi < xs.size() - 1; xi++) {
-                boolean nextActive = colBoundaries.get(xi + 1).isActiveAt(rowY);
-                if (!nextActive && xi + 1 < xs.size() - 1) continue;
-
-                float xLeft = xs.get(colStart);
-                float xRight = xs.get(xi + 1);
-                GridCell cell = new GridCell(xLeft, xRight, rowY, rowY + 15,
-                        colStart, xi + 1, rowIdx);
-
-                // Assign fragments to this cell by X center
-                for (StyledLine sl : textRow) {
-                    for (StyledFragment f : sl.fragments()) {
-                        if (f.text() == null || f.text().isEmpty()) continue;
-                        float fragCenter = f.x() + f.width() / 2.0f;
-                        if (fragCenter >= xLeft - 1.0f && fragCenter < xRight + 1.0f) {
-                            cell.fragments.add(new FragmentWithY(f, sl.y()));
-                        }
+                // Check if fragment is fully inside one cell
+                GridCell fullyInside = null;
+                for (GridCell cell : overlappingCells) {
+                    if (cell.xLeft <= fragX0 + 0.5f && fragX1 <= cell.xRight + 0.5f) {
+                        fullyInside = cell;
+                        break;
                     }
                 }
 
-                // Build text lines from fragments
-                if (!cell.fragments.isEmpty()) {
-                    cell.textLines = groupCellTextLines(cell.fragments);
+                if (fullyInside != null) {
+                    fullyInside.fragments.add(new FragmentWithY(f, fragY));
+                } else if (overlappingCells.size() == 1) {
+                    overlappingCells.get(0).fragments.add(new FragmentWithY(f, fragY));
+                } else {
+                    splitAndAssign(f, fragY, overlappingCells);
                 }
-
-                cells.add(cell);
-                colStart = xi + 1;
             }
         }
-        return cells;
+
+        // Build textLines for each cell from assigned fragments
+        for (GridCell cell : cells) {
+            if (cell.fragments.isEmpty()) continue;
+            cell.textLines = groupCellTextLines(cell.fragments);
+        }
+    }
+
+    /**
+     * Split a fragment that spans multiple cells and assign sub-fragments.
+     * Uses word-aware proportional splitting: each word's X position is
+     * computed proportionally within the fragment's width, and the word
+     * is assigned to the cell whose X range contains its center.
+     */
+    private void splitAndAssign(StyledFragment f, float fragY, List<GridCell> yMatchingCells) {
+        yMatchingCells.sort((a, b) -> Float.compare(a.xLeft, b.xLeft));
+
+        String text = f.text();
+        String[] words = text.split("(?<= )"); // split keeping spaces
+        int charIdx = 0;
+        int textLen = text.length();
+        if (textLen == 0) return;
+
+        for (String word : words) {
+            if (word.isEmpty()) { charIdx++; continue; }
+            int wordStartChar = charIdx;
+            int wordEndChar = charIdx + word.length();
+            float wordStartX = f.x() + (wordStartChar / (float) textLen) * f.width();
+            float wordEndX = f.x() + (wordEndChar / (float) textLen) * f.width();
+            float wordCenterX = (wordStartX + wordEndX) / 2.0f;
+
+            // Find the cell whose X range contains the word center
+            GridCell targetCell = null;
+            for (GridCell cell : yMatchingCells) {
+                if (wordCenterX >= cell.xLeft - 1.0f && wordCenterX < cell.xRight + 1.0f) {
+                    targetCell = cell;
+                    break;
+                }
+            }
+
+            if (targetCell == null) {
+                // Fallback: assign to cell with most overlap
+                float bestOverlap = 0;
+                for (GridCell cell : yMatchingCells) {
+                    float overlap = Math.min(wordEndX, cell.xRight) - Math.max(wordStartX, cell.xLeft);
+                    if (overlap > bestOverlap) { bestOverlap = overlap; targetCell = cell; }
+                }
+            }
+
+            if (targetCell != null) {
+                String trimmed = word.trim();
+                if (!trimmed.isEmpty()) {
+                    targetCell.fragments.add(new FragmentWithY(
+                            new StyledFragment(trimmed, f.fontName(), f.fontSize(), f.bold(),
+                                    f.italic(), f.color(), wordStartX, wordEndX - wordStartX),
+                            fragY));
+                }
+            }
+            charIdx = wordEndChar;
+        }
     }
 
     /**
@@ -627,69 +626,56 @@ public class LineBasedTableDetector {
             }
         }
 
-        return cells;
+        // Y-merge: merge vertically adjacent cells when no horizontal line
+        // crosses their X interval at the Y boundary between them
+        return mergeVerticallyAdjacent(cells, allHorizontals);
     }
 
     /**
-     * Assign text fragments to cells by spatial intersection.
-     * A fragment is assigned to a cell if its bounding box intersects the cell
-     * by >50% of the fragment's width (X) and the fragment's Y is within the
-     * cell's Y interval.
-     * Fragments not assigned to any cell are ignored (they were already
-     * separated as non-table lines in detectTables).
+     * Merge vertically adjacent cells (same X range, adjacent Y intervals)
+     * when no horizontal line crosses their X interval at the Y boundary.
+     * This handles multi-row header cells that shouldn't be split.
      */
-    private void assignTextToCells(List<GridCell> cells, List<StyledLine> tableLines) {
-        // Collect all fragments with their Y positions
-        List<FragmentWithY> allFrags = new ArrayList<>();
-        for (StyledLine sl : tableLines) {
-            for (StyledFragment f : sl.fragments()) {
-                if (f.text() == null || f.text().isEmpty()) continue;
-                allFrags.add(new FragmentWithY(f, sl.y()));
-            }
-        }
-
-        int assigned = 0;
-        for (FragmentWithY fwy : allFrags) {
-            StyledFragment f = fwy.fragment;
-            float fragY = fwy.y;
-            float fragCenter = f.x() + f.width() / 2.0f;
-
-            GridCell bestCell = null;
-            float bestDist = Float.MAX_VALUE;
-
-            for (GridCell cell : cells) {
-                // Y check: fragment Y must be within cell's Y interval (with small tolerance)
-                if (fragY < cell.yTop - 2.0f || fragY > cell.yBottom + 2.0f) {
+    private List<GridCell> mergeVerticallyAdjacent(List<GridCell> cells,
+                                                     List<PageSegments.HorizontalSegment> allHorizontals) {
+        if (cells.size() <= 1) return cells;
+        List<GridCell> sorted = new ArrayList<>(cells);
+        sorted.sort((a, b) -> {
+            int c = Integer.compare(a.gridColStart, b.gridColStart);
+            if (c != 0) return c;
+            return Integer.compare(a.gridRowStart, b.gridRowStart);
+        });
+        List<GridCell> merged = new ArrayList<>();
+        GridCell current = sorted.get(0);
+        for (int i = 1; i < sorted.size(); i++) {
+            GridCell next = sorted.get(i);
+            boolean sameColRange = current.gridColStart == next.gridColStart
+                    && current.gridColEnd == next.gridColEnd;
+            boolean adjacentY = Math.abs(current.yBottom - next.yTop) <= 5.0f;
+            if (sameColRange && adjacentY) {
+                float boundaryY = (current.yBottom + next.yTop) / 2.0f;
+                boolean hasLine = false;
+                for (PageSegments.HorizontalSegment hs : allHorizontals) {
+                    if (Math.abs(hs.y() - boundaryY) <= 3.0f
+                            && hs.x0() < current.xRight - 1.0f
+                            && hs.x1() > current.xLeft + 1.0f) {
+                        hasLine = true;
+                        break;
+                    }
+                }
+                if (!hasLine) {
+                    current = new GridCell(current.xLeft, current.xRight,
+                            current.yTop, next.yBottom,
+                            current.gridColStart, current.gridColEnd,
+                            current.gridRowStart);
                     continue;
                 }
-                // X check: fragment center within cell X range, or closest cell
-                float dist;
-                if (fragCenter >= cell.xLeft && fragCenter <= cell.xRight) {
-                    dist = 0; // center is inside cell
-                } else {
-                    dist = Math.min(Math.abs(fragCenter - cell.xLeft), Math.abs(fragCenter - cell.xRight));
-                }
-                if (dist < bestDist) {
-                    bestDist = dist;
-                    bestCell = cell;
-                }
             }
-
-            if (bestCell != null && bestDist <= 0) {
-                bestCell.fragments.add(fwy);
-                assigned++;
-            } else if (bestCell != null && bestDist < 5.0f) {
-                // Fallback: assign to closest cell if within 5pt
-                bestCell.fragments.add(fwy);
-                assigned++;
-            }
+            merged.add(current);
+            current = next;
         }
-
-        // For each cell, group fragments into text lines by Y, sort, and build text
-        for (GridCell cell : cells) {
-            if (cell.fragments.isEmpty()) continue;
-            cell.textLines = groupCellTextLines(cell.fragments);
-        }
+        merged.add(current);
+        return merged;
     }
 
     /**
@@ -798,14 +784,19 @@ public class LineBasedTableDetector {
                         color = f.color();
                     }
 
-                    if (lineIdx == 0) {
-                        // First DOCX row: all text in this cell
+                    if (maxLines == 1) {
+                        // No expansion: all text in one cell
                         String allText = String.join("\n", cell.textLines);
-                        String vMerge = maxLines > 1 ? "restart" : null;
                         docxRow.add(new TableCell(allText, fontName, fontSize, bold, italic, color,
+                                cell.xLeft, cell.xRight - cell.xLeft, cell.yTop, gridSpan, null));
+                    } else if (lineIdx < cell.textLines.size()) {
+                        // This row gets the lineIdx-th text line
+                        String text = cell.textLines.get(lineIdx);
+                        String vMerge = lineIdx == 0 ? "restart" : "continue";
+                        docxRow.add(new TableCell(text, fontName, fontSize, bold, italic, color,
                                 cell.xLeft, cell.xRight - cell.xLeft, cell.yTop, gridSpan, vMerge));
                     } else {
-                        // Continuation row: empty cell with vMerge continue
+                        // No more text lines: empty cell with vMerge continue
                         docxRow.add(new TableCell("", fontName, fontSize, bold, italic, color,
                                 cell.xLeft, cell.xRight - cell.xLeft, cell.yTop, gridSpan, "continue"));
                     }
