@@ -684,7 +684,7 @@ public class LineBasedTableDetector {
      * by Y, then fragments within a line are sorted by X.
      */
     private List<String> groupCellTextLines(List<FragmentWithY> frags) {
-        // Sort by Y, then X
+        if (frags.isEmpty()) return new ArrayList<>();
         List<FragmentWithY> sorted = new ArrayList<>(frags);
         sorted.sort((a, b) -> {
             int yCmp = Float.compare(a.y, b.y);
@@ -692,7 +692,33 @@ public class LineBasedTableDetector {
             return Float.compare(a.fragment.x(), b.fragment.x());
         });
 
-        // Group by Y into text lines (fragments within TEXT_LINE_TOLERANCE are same line)
+        // Detect vertical text: single-char fragments at same X, spread across Y
+        if (sorted.size() > 2) {
+            float xMin = Float.MAX_VALUE, xMax = Float.MIN_VALUE;
+            float yMin = Float.MAX_VALUE, yMax = Float.MIN_VALUE;
+            int singleCharCount = 0;
+            for (FragmentWithY fwy : sorted) {
+                xMin = Math.min(xMin, fwy.fragment.x());
+                xMax = Math.max(xMax, fwy.fragment.x() + fwy.fragment.width());
+                yMin = Math.min(yMin, fwy.y);
+                yMax = Math.max(yMax, fwy.y);
+                if (fwy.fragment.text().length() <= 2) singleCharCount++;
+            }
+            float xSpan = xMax - xMin;
+            float ySpan = yMax - yMin;
+            // Vertical text: most fragments are single chars, Y spread >> X spread
+            if (singleCharCount >= sorted.size() * 0.5f
+                    && ySpan > xSpan * 2.0f && ySpan > 10.0f) {
+                StringBuilder sb = new StringBuilder();
+                for (FragmentWithY fwy : sorted) {
+                    sb.append(fwy.fragment.text());
+                }
+                String result = sb.toString().replaceAll("\s+", "").trim();
+                if (!result.isEmpty()) return List.of(result);
+            }
+        }
+
+        // Horizontal text: group by Y using fixed reference
         List<List<FragmentWithY>> lines = new ArrayList<>();
         List<FragmentWithY> currentLine = new ArrayList<>();
         float currentY = 0;
@@ -700,9 +726,9 @@ public class LineBasedTableDetector {
             if (currentLine.isEmpty()) {
                 currentLine.add(fwy);
                 currentY = fwy.y;
-            } else if (Math.abs(fwy.y - currentY) <= 9.0f) {
+            } else if (Math.abs(fwy.y - currentY) <= 7.0f) {
                 currentLine.add(fwy);
-                currentY = fwy.y; // sliding reference
+                currentY = fwy.y;
             } else {
                 lines.add(currentLine);
                 currentLine = new ArrayList<>();
@@ -712,7 +738,6 @@ public class LineBasedTableDetector {
         }
         if (!currentLine.isEmpty()) lines.add(currentLine);
 
-        // Build text for each line (fragments sorted by X within line)
         List<String> textLines = new ArrayList<>();
         for (List<FragmentWithY> line : lines) {
             line.sort((a, b) -> Float.compare(a.fragment.x(), b.fragment.x()));
@@ -721,7 +746,8 @@ public class LineBasedTableDetector {
                 if (sb.length() > 0 && sb.charAt(sb.length() - 1) != ' ') sb.append(' ');
                 sb.append(fwy.fragment.text());
             }
-            textLines.add(sb.toString());
+            String text = sb.toString().trim();
+            if (!text.isEmpty()) textLines.add(text);
         }
         return textLines;
     }
