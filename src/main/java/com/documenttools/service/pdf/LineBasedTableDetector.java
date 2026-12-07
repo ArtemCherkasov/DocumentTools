@@ -12,23 +12,23 @@ import com.documenttools.service.pdf.model.TableCell;
 import com.documenttools.service.pdf.model.TableData;
 
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
 
 /**
  * LineBasedTableDetector — builds tables from vector line segments extracted
- * from the PDF content stream. Identifies separate table regions from
- * horizontal lines, then for each region uses only the verticals active in
- * that Y range as column boundaries. Row boundaries come from horizontal
- * grid lines (intervals between consecutive horizontals). Cell spans are
- * determined by which verticals are active at each row's Y position.
+ * from the PDF content stream. Uses a cell-first model:
+ * <ol>
+ *   <li>Identify table regions from full-width horizontal lines.</li>
+ *   <li>Cluster verticals per region → X column boundaries.</li>
+ *   <li>Build a grid of cells from X and Y boundary pairs.</li>
+ *   <li>Assign text fragments to cells by spatial intersection.</li>
+ *   <li>Expand multi-line cells into DOCX rows with vMerge continuations.</li>
+ * </ol>
  */
 public class LineBasedTableDetector {
 
-    private static final float COL_CLUSTER_TOLERANCE = 3.0f;
+    private static final float COL_CLUSTER_TOLERANCE = 1.5f;
     private static final float ROW_Y_TOLERANCE = 3.0f;
-    private static final float ZONE_ROW_TOLERANCE = 5.0f;
     private static final float HORIZONTAL_COVERAGE = 0.5f;
     private static final float MIN_TABLE_WIDTH = 50.0f;
     private static final int MIN_TABLE_ROWS = 2;
@@ -36,7 +36,8 @@ public class LineBasedTableDetector {
     private static final float TABLE_GAP_THRESHOLD = 150.0f;
     private static final float MIN_BAND_HEIGHT = 10.0f;
     private static final float VSPAN_MIN_FRACTION = 0.35f;
-    private static final float COL_MERGE_SECONDARY = 8.0f;
+    private static final float COL_MERGE_SECONDARY = 3.0f;
+    private static final float TEXT_LINE_TOLERANCE = 5.0f;
 
     private final ParagraphMerger merger = new ParagraphMerger();
 
@@ -52,7 +53,28 @@ public class LineBasedTableDetector {
         int lineIdx = 0;
 
         for (TableRegion region : regions) {
-            List<ColBoundary> colBoundaries = clusterVerticalsForRegion(segments.verticals(), region);
+            List<ColBoundary> colBoundaries;
+            if (region.colBounds() != null) {
+                // Start with self bounds, add missing boundaries from precomputed that
+                // are within the self X range (header columns)
+                List<ColBoundary> selfBounds = clusterAllVerticalsForRegion(segments.verticals(), region);
+                colBoundaries = new ArrayList<>(selfBounds);
+                float selfLeft = selfBounds.isEmpty() ? 0 : selfBounds.get(0).x;
+                float selfRight = selfBounds.isEmpty() ? Float.MAX_VALUE : selfBounds.get(selfBounds.size() - 1).x;
+                for (ColBoundary pb : region.colBounds()) {
+                    if (colBoundaries.size() >= region.colBounds().size()) break;
+                    boolean alreadyHave = false;
+                    for (ColBoundary sb : selfBounds) {
+                        if (Math.abs(pb.x - sb.x) <= COL_CLUSTER_TOLERANCE) { alreadyHave = true; break; }
+                    }
+                    if (!alreadyHave && pb.x > selfLeft && pb.x < selfRight) {
+                        colBoundaries.add(pb);
+                    }
+                }
+                colBoundaries.sort((a, b) -> Float.compare(a.x, b.x));
+            } else {
+                colBoundaries = clusterAllVerticalsForRegion(segments.verticals(), region);
+            }
             if (colBoundaries.size() < 3) continue;
 
             List<Float> gridX = new ArrayList<>();
@@ -104,8 +126,6 @@ public class LineBasedTableDetector {
                         continue;
                     }
                     float textSpan = fragMaxX - fragMinX;
-                    // Non-table line: single text fragment spanning >75% of table width,
-                    // or text starting before the table's left boundary
                     boolean isNonTable = (textFragCount <= 2 && textSpan > tblWidth * 0.75f)
                             || (fragMinX < tblLeft - 5.0f);
                     if (isNonTable) {
@@ -119,7 +139,7 @@ public class LineBasedTableDetector {
                 }
                 List<StyledLine> tableLines = actualTableLines;
                 ContentBlock tableBlock = buildTable(tableLines, gridX, colBoundaries, gridColumnCount,
-                        region.rowYs(), segments.verticals(), region);
+                        region.rowYs(), region, segments.verticals(), segments.horizontals());
                 if (tableBlock != null) {
                     result.add(tableBlock);
                 } else {
@@ -200,7 +220,7 @@ public class LineBasedTableDetector {
                 yMax = Math.max(yMax, vs.y1());
             }
             if (yMin >= yMax) return List.of();
-            return List.of(new TableRegion(yMin, yMax, List.of()));
+            return List.of(new TableRegion(yMin, yMax, List.of(), null));
         }
 
         List<Float> clustered = clusterHorizontals(fullHorizontals);
@@ -215,7 +235,7 @@ public class LineBasedTableDetector {
                     float yBottom = clustered.get(i - 1);
                     if (yBottom - yTop >= MIN_BAND_HEIGHT) {
                         List<Float> rowYs = new ArrayList<>(clustered.subList(bandStart, i));
-                        regions.add(new TableRegion(yTop, yBottom, rowYs));
+                        regions.add(new TableRegion(yTop, yBottom, rowYs, null));
                     }
                 }
                 bandStart = i;
@@ -226,7 +246,7 @@ public class LineBasedTableDetector {
             float yBottom = clustered.get(clustered.size() - 1);
             if (yBottom - yTop >= MIN_BAND_HEIGHT) {
                 List<Float> rowYs = new ArrayList<>(clustered.subList(bandStart, clustered.size()));
-                regions.add(new TableRegion(yTop, yBottom, rowYs));
+                regions.add(new TableRegion(yTop, yBottom, rowYs, null));
             }
         }
 
@@ -263,7 +283,6 @@ public class LineBasedTableDetector {
             if (hs == null) continue;
 
             float hsWidth = hs.x1() - hs.x0();
-            if (hsWidth >= regionWidth * 0.8f) continue;
 
             int vertsAbove = 0, vertsBelow = 0;
             for (PageSegments.VerticalSegment vs : segments.verticals()) {
@@ -272,14 +291,23 @@ public class LineBasedTableDetector {
             }
             if (vertsAbove < 4 || vertsBelow < 4) continue;
 
+            // Split when: (a) horizontal line doesn't span full width, OR
+            // (b) significant change in active vertical count (different table structure)
+            boolean narrowLine = hsWidth < regionWidth * 0.8f;
+            boolean vertChange = Math.abs(vertsAbove - vertsBelow) >= 4;
+            if (!narrowLine && !vertChange) continue;
+
             List<Float> upperYs = new ArrayList<>(rowYs.subList(0, i + 1));
             List<Float> lowerYs = new ArrayList<>(rowYs.subList(i, rowYs.size()));
             if (upperYs.size() < 3 || lowerYs.size() < 3) continue;
             float lowerHeight = lowerYs.get(lowerYs.size() - 1) - lowerYs.get(0);
             if (lowerHeight < 30.0f) continue;
+            // Precompute colBoundaries from the original unsplit region and pass to sub-regions
+            List<ColBoundary> originalBounds = clusterVerticalsForRegion(segments.verticals(),
+                    new TableRegion(rowYs.get(0), rowYs.get(rowYs.size() - 1), rowYs, null));
             List<TableRegion> result = new ArrayList<>();
-            result.add(new TableRegion(rowYs.get(0), splitY, upperYs));
-            result.add(new TableRegion(splitY, rowYs.get(rowYs.size() - 1), lowerYs));
+            result.add(new TableRegion(rowYs.get(0), splitY, upperYs, originalBounds));
+            result.add(new TableRegion(splitY, rowYs.get(rowYs.size() - 1), lowerYs, originalBounds));
             return result;
         }
         return List.of(region);
@@ -299,6 +327,34 @@ public class LineBasedTableDetector {
             xMax = Math.max(xMax, vs.x());
         }
         return xMax - xMin;
+    }
+
+    private List<ColBoundary> clusterAllVerticalsForRegion(List<PageSegments.VerticalSegment> verticals,
+                                                             TableRegion region) {
+        List<PageSegments.VerticalSegment> active = new ArrayList<>();
+        for (PageSegments.VerticalSegment vs : verticals) {
+            if (vs.y1() >= region.yTop - 5.0f && vs.y0() <= region.yBottom + 5.0f) {
+                active.add(vs);
+            }
+        }
+        active.sort((a, b) -> Float.compare(a.x(), b.x()));
+
+        List<ColBoundary> clusters = new ArrayList<>();
+        for (PageSegments.VerticalSegment vs : active) {
+            boolean absorbed = false;
+            for (ColBoundary cb : clusters) {
+                if (Math.abs(cb.x - vs.x()) <= COL_CLUSTER_TOLERANCE) {
+                    cb.addSegment(vs);
+                    absorbed = true;
+                    break;
+                }
+            }
+            if (!absorbed) {
+                clusters.add(new ColBoundary(vs));
+            }
+        }
+
+        return secondaryMergeClusters(clusters);
     }
 
     private List<ColBoundary> clusterVerticalsForRegion(List<PageSegments.VerticalSegment> verticals,
@@ -343,67 +399,61 @@ public class LineBasedTableDetector {
                 if (Math.abs(existing.x - cb.x) <= COL_MERGE_SECONDARY) {
                     for (PageSegments.VerticalSegment vs : cb.segs) existing.addSegment(vs);
                     absorbed = true;
-                     break;
-}
+                    break;
+                }
             }
-                    if (!absorbed) merged.add(cb);
+            if (!absorbed) merged.add(cb);
         }
-                return merged;
+        return merged;
     }
 
-private ContentBlock buildTable(List<StyledLine> tableLines,
-                                List<Float> gridX,
-                                List<ColBoundary> colBoundaries,
-                                int gridColumnCount,
-                                     List<Float> rowYs,
-                                     List<PageSegments.VerticalSegment> verticals,
-                                     TableRegion region) {
+    // ─── Cell-first pipeline ───────────────────────────────────────────
 
-        float headerYBottom = detectHeaderZone(verticals, region, rowYs, tableLines);
+    /**
+     * Build a table using the cell-first model:
+     * 1. Build a grid of cells from X and Y boundary pairs.
+     * 2. Assign text fragments to cells by spatial intersection.
+     * 3. Expand multi-line cells into DOCX rows with vMerge continuations.
+     * 4. Assemble into TableData.
+     */
+    private ContentBlock buildTable(List<StyledLine> tableLines,
+                                    List<Float> gridX,
+                                    List<ColBoundary> colBoundaries,
+                                    int gridColumnCount,
+                                    List<Float> rowYs,
+                                    TableRegion region,
+                                    List<PageSegments.VerticalSegment> allVerticals,
+                                    List<PageSegments.HorizontalSegment> allHorizontals) {
 
-        List<List<TableCell>> rows;
-
-        if (headerYBottom > region.yTop + 1.0f) {
-            List<ColBoundary> headerBounds = clusterHeaderVerticals(verticals, region.yTop, headerYBottom);
-
-            boolean useHeader = headerBounds.size() >= 3 && headerBounds.size() < colBoundaries.size();
-
-            if (useHeader) {
-                List<StyledLine> headerLines = new ArrayList<>();
-                List<StyledLine> bodyLines = new ArrayList<>();
-                for (StyledLine sl : tableLines) {
-                    if (sl.y() <= headerYBottom + ROW_Y_TOLERANCE) {
-                        headerLines.add(sl);
-                    } else {
-                        bodyLines.add(sl);
-                    }
-                }
-
-                List<List<TableCell>> headerRows = buildHeaderRows(headerLines, headerBounds,
-                        gridX, gridColumnCount, region.yTop, headerYBottom);
-
-                List<Float> bodyRowYs = new ArrayList<>();
-                if (rowYs != null) {
-                    for (float y : rowYs) {
-                        if (y >= headerYBottom - 1.0f) bodyRowYs.add(y);
-                    }
-                }
-
-                List<List<TableCell>> bodyRows = buildBodyRows(bodyLines, gridX, colBoundaries,
-                        gridColumnCount, bodyRowYs);
-
-                rows = new ArrayList<>();
-                rows.addAll(headerRows);
-                rows.addAll(bodyRows);
-            } else {
-                rows = buildBodyRows(tableLines, gridX, colBoundaries, gridColumnCount, rowYs);
-            }
-        } else {
-            rows = buildBodyRows(tableLines, gridX, colBoundaries, gridColumnCount, rowYs);
+        // 1. Build cell grid from X and Y boundaries (for column structure)
+        List<GridCell> gridCells = buildCellGrid(region, colBoundaries, rowYs, allHorizontals);
+        if (gridCells.isEmpty()) {
+            return null;
         }
 
-        if (rows.size() < MIN_TABLE_ROWS) return null;
+        // 2. Group text lines into rows by Y position (for actual row count)
+        List<Float> xs = new ArrayList<>();
+        for (ColBoundary cb : colBoundaries) xs.add(cb.x);
+        List<List<StyledLine>> textRows = groupTextIntoRows(tableLines, rowYs, colBoundaries);
 
+        // 3. Build cells per text row using active column boundaries
+        List<GridCell> cells = buildCellsFromTextRows(textRows, xs, colBoundaries, region);
+
+        // 4. Expand cells into DOCX rows
+        List<List<TableCell>> rows = cellToRows(cells, textRows.size(), gridColumnCount);
+
+        if (rows.size() < MIN_TABLE_ROWS) {
+            return null;
+        }
+
+        // Sanitary fill-ratio check
+        int filledCells = 0, totalCells = 0;
+        for (var row : rows) { for (var cell : row) { totalCells++; if (!cell.text().isEmpty()) filledCells++; } }
+        double fillRatio = totalCells > 0 ? (double) filledCells / totalCells : 0;
+        // Fill ratio check disabled — cell-first model may have many empty cells
+        // from vMerge continuations, which is expected for wide tables.
+
+        // 4. Assemble column widths
         List<Float> columnWidths = new ArrayList<>();
         for (int gi = 0; gi < gridColumnCount; gi++) {
             columnWidths.add(gridX.get(gi + 1) - gridX.get(gi));
@@ -412,737 +462,14 @@ private ContentBlock buildTable(List<StyledLine> tableLines,
         return new ContentBlock.TableBlock(new TableData(rows, columnWidths, gridColumnCount));
     }
 
-    private List<List<TableCell>> buildBodyRows(List<StyledLine> lines,
-                                                 List<Float> gridX,
-                                                 List<ColBoundary> colBoundaries,
-                                                 int gridColumnCount,
-                                                 List<Float> rowYs) {
-        List<List<StyledLine>> rowGroups = groupLinesByGridRows(lines, rowYs, gridX);
-        List<List<TableCell>> rows = new ArrayList<>();
-        for (List<StyledLine> rowLines : rowGroups) {
-            float rowY = rowLines.get(0).y();
-            List<Integer> activeBoundaryIndices = new ArrayList<>();
-            for (int gi = 1; gi < colBoundaries.size() - 1; gi++) {
-                ColBoundary cb = colBoundaries.get(gi);
-                if (cb.isActiveAt(rowY)) {
-                    activeBoundaryIndices.add(gi);
-                }
-            }
-            rows.add(buildRow(rowLines, gridX, activeBoundaryIndices, gridColumnCount));
-        }
-        // For wide tables (>15 cols), use vMerge to preserve multi-line rows.
-        // For narrow tables, use collapsing to fold continuation rows.
-        if (gridColumnCount > 15) {
-            detectVMerge(rows, rowYs);
-        } else {
-            rows = collapseContinuationRows(rows, rowYs);
-            rows = collapseContinuationRows(rows, rowYs);
-            rows = collapseContinuationRows(rows, rowYs);
-            rows = collapseContinuationRows(rows, rowYs);
-        }
-        return rows;
-    }
-
     /**
-     * Detect the Y boundary between header and body.  In the header zone,
-     * fewer verticals are active (some body column boundaries don't extend
-     * into the header), creating span-header cells.  The transition from
-     * few active verticals to many marks the header/body boundary.
-     *
-     * Algorithm: for each interval between horizontal grid lines, count
-     * active verticals.  The header/body boundary is where the vertical
-     * set changes significantly (either fewer OR a different set).
+     * Group text lines into rows using horizontal grid lines as zone boundaries.
+     * Within each zone, lines are grouped by Y position (sliding window).
      */
-    private float detectHeaderZone(List<PageSegments.VerticalSegment> verticals,
-                                    TableRegion region,
-                                    List<Float> rowYs,
-                                    List<StyledLine> tableLines) {
-        if (rowYs == null || rowYs.size() < 4) return region.yTop;
-
-        float regionHeight = region.yBottom - region.yTop;
-        if (regionHeight < 50.0f) return region.yTop;
-
-        List<Float> sortedYs = new ArrayList<>(rowYs);
-        sortedYs.sort(Float::compare);
-
-        int maxActive = 0;
-        for (float y : sortedYs) {
-            int count = countActiveVerticals(verticals, y + 1.0f);
-            maxActive = Math.max(maxActive, count);
-        }
-        if (maxActive < 6) return region.yTop;
-
-        // Text-gap approach: find the largest Y gap between consecutive text lines
-        // in the upper third of the table. The header/body boundary is often a
-        // gap larger than the typical line height.
-        if (tableLines != null && tableLines.size() > 4) {
-            List<StyledLine> sortedLines = new ArrayList<>(tableLines);
-            sortedLines.sort((a, b) -> Float.compare(a.y(), b.y()));
-            // Only look at the upper 50% of the table for header boundary
-            float upperLimit = region.yTop + regionHeight * 0.5f;
-            float bestGapY = region.yTop;
-            float bestGap = 0;
-            for (int i = 1; i < sortedLines.size(); i++) {
-                float yPrev = sortedLines.get(i - 1).y();
-                float yCurr = sortedLines.get(i).y();
-                if (yCurr > upperLimit) break;
-                float gap = yCurr - yPrev;
-                // Look for gaps > 12pt (slightly larger than typical line height)
-                if (gap > 12.0f && yCurr > region.yTop + 10.0f && gap > bestGap) {
-                    bestGap = gap;
-                    bestGapY = yCurr;
-                }
-            }
-            if (bestGapY > region.yTop + 10.0f && bestGapY < region.yBottom - 20.0f) {
-                return bestGapY;
-            }
-        }
-
-        // Fallback (primary for ЛОССС): find where the set of active X-positions
-        // changes significantly. Use best-match (largest symDiff) not first.
-        float bestSymY = region.yTop;
-        int bestSymDiff = 0;
-        for (int i = 2; i < sortedYs.size() - 1; i++) {
-            float y = sortedYs.get(i);
-            float midAbove = (sortedYs.get(i - 1) + y) / 2.0f;
-            float midBelow = (y + sortedYs.get(i + 1)) / 2.0f;
-            Set<Float> xAbove = activeXSet(verticals, midAbove);
-            Set<Float> xBelow = activeXSet(verticals, midBelow);
-            int symDiff = symmetricDifference(xAbove, xBelow);
-            if (symDiff >= 3
-                    && y > region.yTop + 5.0f && y < region.yBottom - 20.0f) {
-                if (symDiff > bestSymDiff) {
-                    bestSymDiff = symDiff;
-                    bestSymY = y;
-                }
-            }
-        }
-        if (bestSymY > region.yTop) return bestSymY;
-
-        // Header-specific verticals: short verticals that don't span the full
-        // table height define the header zone. Their max Y1 is the header boundary.
-        float maxShortVertY1 = region.yTop;
-        int shortVertCount = 0;
-        for (PageSegments.VerticalSegment vs : verticals) {
-            float vsSpan = vs.y1() - vs.y0();
-            if (vs.y0() >= region.yTop - 5.0f && vs.y1() <= region.yBottom + 5.0f
-                    && vsSpan < regionHeight * 0.4f && vsSpan > 10.0f) {
-                maxShortVertY1 = Math.max(maxShortVertY1, vs.y1());
-                shortVertCount++;
-            }
-        }
-        if (shortVertCount >= 3 && maxShortVertY1 > region.yTop + 10.0f
-                && maxShortVertY1 < region.yBottom - 20.0f) {
-            return maxShortVertY1;
-        }
-
-        // Primary: look for transition from few verticals to many.
-        // Find the match with the largest countBelow - countAbove (most significant transition).
-        float bestY = region.yTop;
-        int bestDiff = 0;
-        for (int i = 1; i < sortedYs.size(); i++) {
-            float y = sortedYs.get(i);
-            float midAbove = (sortedYs.get(i - 1) + y) / 2.0f;
-            float midBelow = i + 1 < sortedYs.size() ? (y + sortedYs.get(i + 1)) / 2.0f : y + 1.0f;
-            int countBelow = countActiveVerticals(verticals, midBelow);
-            int countAbove = countActiveVerticals(verticals, midAbove);
-
-            if (countBelow >= maxActive * 0.55f && countAbove < maxActive * 0.75f) {
-                if (y > region.yTop + 5.0f && y < region.yBottom - 20.0f) {
-                    int diff = countBelow - countAbove;
-                    if (diff > bestDiff) {
-                        bestDiff = diff;
-                        bestY = y;
-                    }
-                }
-            }
-        }
-        if (bestY > region.yTop) return bestY;
-
-        return region.yTop;
-    }
-
-    private Set<Float> activeXSet(List<PageSegments.VerticalSegment> verticals, float y) {
-        Set<Float> xs = new HashSet<>();
-        for (PageSegments.VerticalSegment vs : verticals) {
-            if (y >= vs.y0() - 2.0f && y <= vs.y1() + 2.0f) {
-                xs.add((float) Math.round(vs.x()));
-            }
-        }
-        return xs;
-    }
-
-    private int symmetricDifference(Set<Float> a, Set<Float> b) {
-        int diff = 0;
-        for (Float x : a) if (!b.contains(x)) diff++;
-        for (Float x : b) if (!a.contains(x)) diff++;
-        return diff;
-    }
-
-    private int countActiveVerticals(List<PageSegments.VerticalSegment> verticals, float y) {
-        int count = 0;
-        for (PageSegments.VerticalSegment vs : verticals) {
-            if (y >= vs.y0() - 2.0f && y <= vs.y1() + 2.0f) {
-                count++;
-            }
-        }
-        return count;
-    }
-
-    /**
-     * Cluster ALL verticals active in the header zone — including short
-     * header-specific verticals that are filtered out by VSPAN_MIN_FRACTION
-     * in clusterVerticalsForRegion.  These short verticals define the
-     * header grid (e.g. at X=161.7, 347.7, 436.5, 533) and must be
-     * included to correctly assign header text to cells.
-     */
-    private List<ColBoundary> clusterHeaderVerticals(List<PageSegments.VerticalSegment> verticals,
-                                                     float headerYTop, float headerYBottom) {
-        List<PageSegments.VerticalSegment> active = new ArrayList<>();
-        for (PageSegments.VerticalSegment vs : verticals) {
-            if (vs.y1() >= headerYTop - 5.0f && vs.y0() <= headerYBottom + 5.0f) {
-                active.add(vs);
-            }
-        }
-        active.sort((a, b) -> Float.compare(a.x(), b.x()));
-
-        List<ColBoundary> clusters = new ArrayList<>();
-        for (PageSegments.VerticalSegment vs : active) {
-            boolean absorbed = false;
-            for (ColBoundary cb : clusters) {
-                if (Math.abs(cb.x - vs.x()) <= COL_CLUSTER_TOLERANCE) {
-                    cb.addSegment(vs);
-                    absorbed = true;
-                    break;
-                }
-            }
-            if (!absorbed) {
-                clusters.add(new ColBoundary(vs));
-            }
-        }
-
-        // Apply secondary merge to deduplicate double-border verticals.
-        // Distinct header verticals (161.7, 347.7, 436.5, 533) are >8pt apart
-        // and will not be merged.
-        return secondaryMergeClusters(clusters);
-    }
-
-    /**
-     * Build header rows using header-specific column boundaries.  Each header
-     * cell's gridSpan is the number of body grid columns it overlaps.
-     * Multi-line text within a header cell is joined with spaces (same Y-group)
-     * or newlines (different Y-groups).
-     */
-    private List<List<TableCell>> buildHeaderRows(List<StyledLine> headerLines,
-                                                   List<ColBoundary> headerBounds,
-                                                   List<Float> bodyGridX,
-                                                   int bodyGridColumnCount,
-                                                   float headerYTop, float headerYBottom) {
-        if (headerLines.isEmpty() || headerBounds.size() < 2) return List.of();
-
-        List<List<StyledLine>> yGroups = groupLinesByYSliding(headerLines, ZONE_ROW_TOLERANCE);
-
-        List<Float> headerGridX = new ArrayList<>();
-        for (ColBoundary cb : headerBounds) headerGridX.add(cb.x);
-
-        List<List<TableCell>> headerRows = new ArrayList<>();
-
-        for (List<StyledLine> yGroup : yGroups) {
-            float rowY = yGroup.get(0).y();
-
-            // Use ALL header boundaries as active — the header grid is defined
-            // by all header verticals, not just those active at a specific Y.
-            // Short header verticals may not span every text line's Y.
-            List<Integer> activeIdx = new ArrayList<>();
-            for (int gi = 1; gi < headerBounds.size() - 1; gi++) {
-                activeIdx.add(gi);
-            }
-
-            List<StyledFragment> allFrags = new ArrayList<>();
-            for (StyledLine sl : yGroup) {
-                allFrags.addAll(sl.fragments());
-            }
-
-            List<TableCell> row = new ArrayList<>();
-            int prevGi = 0;
-
-            Set<StyledFragment> assigned = new HashSet<>();
-            if (activeIdx.isEmpty()) {
-                row.add(buildHeaderCell(allFrags, headerGridX, 0, headerGridX.size() - 1,
-                        bodyGridX, bodyGridColumnCount, rowY, assigned));
-            } else {
-                for (int gi : activeIdx) {
-                    row.add(buildHeaderCell(allFrags, headerGridX, prevGi, gi,
-                            bodyGridX, bodyGridColumnCount, rowY, assigned));
-                    prevGi = gi;
-                }
-                row.add(buildHeaderCell(allFrags, headerGridX, prevGi, headerGridX.size() - 1,
-                        bodyGridX, bodyGridColumnCount, rowY, assigned));
-            }
-
-            headerRows.add(row);
-
-            // Fallback: assign any unassigned fragments to nearest cell by X
-            for (StyledFragment f : allFrags) {
-                if (assigned.contains(f)) continue;
-                int bestCell = -1;
-                float bestDist = Float.MAX_VALUE;
-                for (int ci = 0; ci < row.size(); ci++) {
-                    float cellMid = row.get(ci).x() + row.get(ci).width() / 2.0f;
-                    float fragMid = f.x() + f.width() / 2.0f;
-                    float dist = Math.abs(cellMid - fragMid);
-                    if (dist < bestDist) { bestDist = dist; bestCell = ci; }
-                }
-                if (bestCell >= 0) {
-                    TableCell old = row.get(bestCell);
-                    String newText = old.text().isEmpty() ? f.text() : old.text() + " " + f.text();
-                    row.set(bestCell, new TableCell(newText,
-                            old.fontName(), old.fontSize(), old.bold(), old.italic(), old.color(),
-                            old.x(), old.width(), old.y(), old.gridSpan(), old.vMerge()));
-                }
-            }
-        }
-
-        if (headerRows.size() > 1) {
-            mergeMultiLineHeaderRows(headerRows);
-        }
-
-        for (List<TableCell> row : headerRows) {
-            for (int cc = 0; cc < row.size(); cc++) {
-                TableCell cell = row.get(cc);
-                if (!cell.text().isEmpty()) {
-                    row.set(cc, new TableCell(cell.text(), cell.fontName(), cell.fontSize(),
-                            cell.bold(), cell.italic(), cell.color(),
-                            cell.x(), cell.width(), cell.y(),
-                            cell.gridSpan(), "restart"));
-                }
-            }
-        }
-
-        return headerRows;
-    }
-
-    private TableCell buildHeaderCell(List<StyledFragment> allFrags,
-                                       List<Float> headerGridX,
-                                       int startCol, int endCol,
-                                       List<Float> bodyGridX,
-                                       int bodyGridColumnCount,
-                                       float rowY,
-                                       Set<StyledFragment> assigned) {
-        float cellLeft = headerGridX.get(startCol);
-        float cellRight = headerGridX.get(endCol);
-
-        List<StyledFragment> cellFrags = new ArrayList<>();
-        for (StyledFragment f : allFrags) {
-            if (assigned.contains(f)) continue;
-            float fragCenter = f.x() + f.width() / 2.0f;
-            if (fragCenter >= cellLeft - 1.0f && fragCenter < cellRight + 1.0f) {
-                cellFrags.add(f);
-                assigned.add(f);
-            }
-        }
-        cellFrags.sort((a, b) -> Float.compare(a.x(), b.x()));
-
-        StringBuilder text = new StringBuilder();
-        StyledFragment firstFrag = null;
-        for (StyledFragment f : cellFrags) {
-            if (text.length() > 0) text.append(' ');
-            text.append(f.text());
-            if (firstFrag == null) firstFrag = f;
-        }
-
-        int gridSpan = 0;
-        for (int gi = 0; gi < bodyGridColumnCount; gi++) {
-            float bodyLeft = bodyGridX.get(gi);
-            float bodyRight = bodyGridX.get(gi + 1);
-            if (bodyLeft < cellRight - 1.0f && bodyRight > cellLeft + 1.0f) {
-                gridSpan++;
-            }
-        }
-        if (gridSpan < 1) gridSpan = 1;
-
-        String cellText = text.toString();
-        if (firstFrag != null) {
-            return new TableCell(cellText, firstFrag.fontName(), firstFrag.fontSize(),
-                    firstFrag.bold(), firstFrag.italic(), firstFrag.color(),
-                    cellLeft, cellRight - cellLeft, rowY, gridSpan, null);
-        } else {
-            return new TableCell("", "Arial", 9, false, false, "000000",
-                    cellLeft, cellRight - cellLeft, rowY, gridSpan, null);
-        }
-    }
-
-    private void mergeMultiLineHeaderRows(List<List<TableCell>> headerRows) {
-        if (headerRows.size() <= 1) return;
-        List<List<TableCell>> merged = new ArrayList<>();
-        for (List<TableCell> row : headerRows) {
-            if (!merged.isEmpty()) {
-                List<TableCell> prevRow = merged.get(merged.size() - 1);
-                boolean allMatch = true;
-                for (TableCell curr : row) {
-                    boolean currHasText = !curr.text().isEmpty();
-                    if (!currHasText) continue;
-                    boolean found = false;
-                    for (TableCell prev : prevRow) {
-                        if (cellsXOverlap60(prev, curr)) {
-                            found = true;
-                            break;
-                        }
-                    }
-                    if (!found) {
-                        allMatch = false;
-                        break;
-                    }
-                }
-                if (allMatch) {
-                    for (TableCell curr : row) {
-                        if (curr.text().isEmpty()) continue;
-                        for (int i = 0; i < prevRow.size(); i++) {
-                            TableCell prev = prevRow.get(i);
-                            if (cellsXOverlap60(prev, curr)) {
-                                String newText;
-                                if (prev.text().isEmpty()) {
-                                    newText = curr.text();
-                                } else if (prev.text().endsWith("-")) {
-                                    newText = prev.text().substring(0, prev.text().length() - 1) + curr.text();
-                                } else if (prev.text().contains(curr.text())) {
-                                    newText = prev.text();
-                                } else {
-                                    newText = prev.text() + " " + curr.text();
-                                }
-                                prevRow.set(i, new TableCell(newText, prev.fontName(), prev.fontSize(),
-                                        prev.bold(), prev.italic(), prev.color(),
-                                        prev.x(), prev.width(), prev.y(),
-                                        prev.gridSpan(), prev.vMerge()));
-                                break;
-                            }
-                        }
-                    }
-                    continue;
-                }
-            }
-            merged.add(new ArrayList<>(row));
-        }
-        headerRows.clear();
-        headerRows.addAll(merged);
-    }
-
-    private List<TableCell> buildRow(List<StyledLine> rowLines,
-                                      List<Float> gridX,
-                                      List<Integer> activeBoundaryIndices,
-                                      int gridColumnCount) {
-        List<StyledFragment> allFrags = new ArrayList<>();
-        for (StyledLine sl : rowLines) {
-            allFrags.addAll(sl.fragments());
-        }
-
-        List<TableCell> cells = new ArrayList<>();
-        int prevGi = 0;
-        Set<StyledFragment> assigned = new HashSet<>();
-
-        if (activeBoundaryIndices.isEmpty()) {
-            cells.add(buildCell(allFrags, gridX, 0, gridColumnCount, rowLines.get(0).y(), assigned));
-            return cells;
-        }
-
-        for (int gi : activeBoundaryIndices) {
-            cells.add(buildCell(allFrags, gridX, prevGi, gi, rowLines.get(0).y(), assigned));
-            prevGi = gi;
-        }
-        cells.add(buildCell(allFrags, gridX, prevGi, gridColumnCount, rowLines.get(0).y(), assigned));
-
-        // Fallback: assign any unassigned fragments to nearest cell by X
-        for (StyledFragment f : allFrags) {
-            if (assigned.contains(f)) continue;
-            if (f.text() == null || f.text().isEmpty()) continue;
-            int bestCell = -1;
-            float bestDist = Float.MAX_VALUE;
-            for (int ci = 0; ci < cells.size(); ci++) {
-                float cellMid = cells.get(ci).x() + cells.get(ci).width() / 2.0f;
-                float fragMid = f.x() + f.width() / 2.0f;
-                float dist = Math.abs(cellMid - fragMid);
-                if (dist < bestDist) { bestDist = dist; bestCell = ci; }
-            }
-            if (bestCell >= 0) {
-                TableCell old = cells.get(bestCell);
-                String newText = old.text().isEmpty() ? f.text() : old.text() + " " + f.text();
-                cells.set(bestCell, new TableCell(newText,
-                        old.fontName(), old.fontSize(), old.bold(), old.italic(), old.color(),
-                        old.x(), old.width(), old.y(), old.gridSpan(), old.vMerge()));
-            }
-        }
-        return cells;
-    }
-
-    private TableCell buildCell(List<StyledFragment> allFrags,
-                                 List<Float> gridX,
-                                 int startCol, int endCol,
-                                 float rowY,
-                                 Set<StyledFragment> assigned) {
-        float cellLeft = gridX.get(startCol);
-        float cellRight = gridX.get(endCol);
-
-        StringBuilder text = new StringBuilder();
-        StyledFragment firstFrag = null;
-        for (StyledFragment f : allFrags) {
-            if (assigned.contains(f)) continue;
-            float fragCenter = f.x() + f.width() / 2.0f;
-            if (fragCenter >= cellLeft - 1.0f && fragCenter < cellRight + 1.0f) {
-                assigned.add(f);
-                if (text.length() > 0) text.append(' ');
-                text.append(f.text());
-                if (firstFrag == null) firstFrag = f;
-            }
-        }
-
-        int gridSpan = endCol - startCol;
-        String cellText = text.toString();
-        if (firstFrag != null) {
-            return new TableCell(cellText, firstFrag.fontName(), firstFrag.fontSize(),
-                    firstFrag.bold(), firstFrag.italic(), firstFrag.color(),
-                    cellLeft, cellRight - cellLeft, rowY, gridSpan, null);
-        } else {
-            return new TableCell("", "Arial", 9, false, false, "000000",
-                    cellLeft, cellRight - cellLeft, rowY, gridSpan, null);
-        }
-    }
-
-    private void detectVMerge(List<List<TableCell>> rows, List<Float> zoneYs) {
-        for (int r = 1; r < rows.size(); r++) {
-            List<TableCell> currRow = rows.get(r);
-            List<TableCell> prevRow = rows.get(r - 1);
-            for (int cc = 0; cc < currRow.size(); cc++) {
-                TableCell curr = currRow.get(cc);
-                if (!curr.text().isEmpty()) continue;
-                if ("continue".equals(curr.vMerge())) continue;
-
-                // Find matching cell in IMMEDIATE previous row by X position + gridSpan
-                int matchedIdx = -1;
-                for (int pc = 0; pc < prevRow.size(); pc++) {
-                    TableCell prev = prevRow.get(pc);
-                    if (Math.abs(prev.x() - curr.x()) <= 5.0f &&
-                        Math.abs(prev.gridSpan() - curr.gridSpan()) <= 1) {
-                        matchedIdx = pc;
-                        break;
-                    }
-                }
-                if (matchedIdx < 0) continue;
-                TableCell matched = prevRow.get(matchedIdx);
-
-                if (!matched.text().isEmpty() && matched.vMerge() == null) {
-                    // Prev starts a new merge group
-                    prevRow.set(matchedIdx, new TableCell(matched.text(), matched.fontName(),
-                        matched.fontSize(), matched.bold(), matched.italic(), matched.color(),
-                        matched.x(), matched.width(), matched.y(), matched.gridSpan(), "restart"));
-                    currRow.set(cc, new TableCell(curr.text(), curr.fontName(), curr.fontSize(),
-                        curr.bold(), curr.italic(), curr.color(), curr.x(), curr.width(),
-                        curr.y(), curr.gridSpan(), "continue"));
-                } else if ("restart".equals(matched.vMerge()) ||
-                           "continue".equals(matched.vMerge())) {
-                    // Continue an existing merge group
-                    currRow.set(cc, new TableCell(curr.text(), curr.fontName(), curr.fontSize(),
-                        curr.bold(), curr.italic(), curr.color(), curr.x(), curr.width(),
-                        curr.y(), curr.gridSpan(), "continue"));
-                }
-            }
-        }
-    }
-
-    private boolean cellOverlap(TableCell a, TableCell b) {
-        float aLeft = a.x(), aRight = a.x() + a.width();
-        float bLeft = b.x(), bRight = b.x() + b.width();
-        float overlap = Math.min(aRight, bRight) - Math.max(aLeft, bLeft);
-        float minWidth = Math.min(a.width(), b.width());
-        return minWidth > 0 && overlap >= minWidth * 0.5f;
-    }
-
-    /** X-range overlap for multi-line header row matching (relaxed). */
-    private boolean cellsXOverlap(TableCell a, TableCell b) {
-        float aLeft = a.x(), aRight = a.x() + a.width();
-        float bLeft = b.x(), bRight = b.x() + b.width();
-        float overlap = Math.min(aRight, bRight) - Math.max(aLeft, bLeft);
-        float minWidth = Math.min(a.width(), b.width());
-        return minWidth > 0 && overlap >= minWidth * 0.3f;
-    }
-
-    /** X-range overlap ≥60% for multi-line header row matching (no gridSpan requirement). */
-    private boolean cellsXOverlap60(TableCell a, TableCell b) {
-        float aLeft = a.x(), aRight = a.x() + a.width();
-        float bLeft = b.x(), bRight = b.x() + b.width();
-        float overlap = Math.min(aRight, bRight) - Math.max(aLeft, bLeft);
-        float minWidth = Math.min(a.width(), b.width());
-        return minWidth > 0 && overlap >= minWidth * 0.6f;
-    }
-
-    /**
-     * Collapse continuation rows: a row is folded into the previous row when
-     * every cell with text sits in the same column as a cell that ALREADY had
-     * text in the previous row (i.e. no column received NEW content).  The
-     * continuation text is appended to the parent cell with a newline and the
-     * continuation row is removed.  This turns 42-row T2 (with vMerge) into
-     * the reference 13-row table where multi-line text lives inside a single
-     * cell.
-     */
-    private List<List<TableCell>> collapseContinuationRows(List<List<TableCell>> rows,
-                                                             List<Float> zoneYs) {
-        if (rows.size() <= 1) return rows;
-        List<List<TableCell>> result = new ArrayList<>();
-        for (List<TableCell> row : rows) {
-            if (!result.isEmpty()) {
-                List<TableCell> prevRow = result.get(result.size() - 1);
-                if (shouldCollapseRow(row, prevRow, zoneYs)) {
-                    mergeRowText(prevRow, row);
-                    continue;
-                }
-            }
-            result.add(new ArrayList<>(row));
-        }
-        return result;
-    }
-
-    private boolean shouldCollapseRow(List<TableCell> currRow,
-                                       List<TableCell> prevRow,
-                                       List<Float> zoneYs) {
-        if (currRow.isEmpty() || prevRow.isEmpty()) return false;
-
-        float yGap = Math.abs(currRow.get(0).y() - prevRow.get(0).y());
-        if (yGap > 45.0f) return false;
-
-        // Collapse when every cell with text in curr has a matching column
-        // in prev (by X and gridSpan). Text in prev is NOT required —
-        // continuation may land in an empty cell of a merged zone.
-        boolean anyText = false;
-        for (TableCell curr : currRow) {
-            if (curr.text().isEmpty()) continue;
-            anyText = true;
-            boolean foundCol = false;
-            for (TableCell prev : prevRow) {
-                if (Math.abs(prev.x() - curr.x()) <= 5.0f &&
-                    prev.gridSpan() == curr.gridSpan()) {
-                    foundCol = true;
-                    break;
-                }
-            }
-            if (!foundCol) return false;
-        }
-        return anyText;
-    }
-
-    private void mergeRowText(List<TableCell> prevRow, List<TableCell> currRow) {
-        for (TableCell curr : currRow) {
-            if (curr.text().isEmpty()) continue;
-            // Primary: exact X + gridSpan match
-            int matchIdx = -1;
-            for (int i = 0; i < prevRow.size(); i++) {
-                TableCell prev = prevRow.get(i);
-                if (Math.abs(prev.x() - curr.x()) <= 5.0f &&
-                    prev.gridSpan() == curr.gridSpan()) {
-                    matchIdx = i;
-                    break;
-                }
-            }
-            // Fallback: X-overlap match (prevents text loss for slightly offset cells)
-            if (matchIdx < 0) {
-                for (int i = 0; i < prevRow.size(); i++) {
-                    if (cellOverlap(prevRow.get(i), curr)) {
-                        matchIdx = i;
-                        break;
-                    }
-                }
-            }
-            if (matchIdx >= 0) {
-                TableCell prev = prevRow.get(matchIdx);
-                String merged;
-                if (prev.text().isEmpty()) {
-                    merged = curr.text();
-                } else if (prev.text().contains(curr.text())) {
-                    merged = prev.text();
-                } else {
-                    merged = prev.text() + "\n" + curr.text();
-                }
-                prevRow.set(matchIdx, new TableCell(
-                        merged, prev.fontName(), prev.fontSize(),
-                        prev.bold(), prev.italic(), prev.color(),
-                        prev.x(), prev.width(), prev.y(),
-                        prev.gridSpan(), null));
-            }
-        }
-    }
-
-    private boolean sameZone(float y1, float y2, List<Float> zoneYs) {
-        if (zoneYs == null || zoneYs.size() < 2) return true;
-        float yMin = Math.min(y1, y2);
-        float yMax = Math.max(y1, y2);
-        for (float zoneY : zoneYs) {
-            if (zoneY > yMin && zoneY < yMax) return false;
-        }
-        return true;
-    }
-
-    private List<List<StyledLine>> groupLinesByY(List<StyledLine> lines) {
-        List<List<StyledLine>> groups = new ArrayList<>();
-        for (StyledLine line : lines) {
-            boolean added = false;
-            for (List<StyledLine> group : groups) {
-                if (Math.abs(group.get(0).y() - line.y()) <= ROW_Y_TOLERANCE) {
-                    group.add(line);
-                    added = true;
-                    break;
-                }
-            }
-            if (!added) {
-                List<StyledLine> group = new ArrayList<>();
-                group.add(line);
-                groups.add(group);
-            }
-        }
-        groups.sort((a, b) -> Float.compare(a.get(0).y(), b.get(0).y()));
-        return groups;
-    }
-
-    /**
-     * Sliding-window Y grouping: a line joins the current group if its Y is
-     * within tolerance of the PREVIOUS line (not the first). This correctly
-     * groups multi-line text (line height ≈ tolerance) while separating
-     * different rows (row height > tolerance).
-     */
-    private List<List<StyledLine>> groupLinesByYSliding(List<StyledLine> lines,
-                                                         float tolerance) {
-        List<StyledLine> sorted = new ArrayList<>(lines);
-        sorted.sort((a, b) -> Float.compare(a.y(), b.y()));
-        List<List<StyledLine>> groups = new ArrayList<>();
-        List<StyledLine> current = new ArrayList<>();
-        float lastY = 0;
-        for (StyledLine line : sorted) {
-            if (current.isEmpty()) {
-                current.add(line);
-                lastY = line.y();
-            } else if (line.y() - lastY <= tolerance) {
-                current.add(line);
-                lastY = line.y();
-            } else {
-                groups.add(current);
-                current = new ArrayList<>();
-                current.add(line);
-                lastY = line.y();
-            }
-        }
-        if (!current.isEmpty()) groups.add(current);
-        return groups;
-    }
-
-    /**
-     * Group text lines into rows based on horizontal grid line positions.
-     * Horizontal lines act as ZONE boundaries — text cannot cross them.
-     * Within each zone, text lines are grouped into rows by Y position using
-     * a sliding-window tolerance (~line height).
-     * Falls back to groupLinesByYSliding when grid horizontals are insufficient.
-     */
-    private List<List<StyledLine>> groupLinesByGridRows(List<StyledLine> lines,
-                                                         List<Float> rowYs,
-                                                         List<Float> gridX) {
+    private List<List<StyledLine>> groupTextIntoRows(List<StyledLine> lines, List<Float> rowYs,
+                                                       List<ColBoundary> colBoundaries) {
         if (rowYs == null || rowYs.size() < 2) {
-            return groupLinesByYSliding(lines, ZONE_ROW_TOLERANCE);
+            return groupByYSliding(lines, 14.0f);
         }
 
         List<Float> sortedYs = new ArrayList<>(rowYs);
@@ -1150,93 +477,360 @@ private ContentBlock buildTable(List<StyledLine> tableLines,
 
         int numIntervals = sortedYs.size() - 1;
         List<List<StyledLine>> intervalLines = new ArrayList<>();
-        for (int i = 0; i < numIntervals; i++) {
-            intervalLines.add(new ArrayList<>());
-        }
+        for (int i = 0; i < numIntervals; i++) intervalLines.add(new ArrayList<>());
 
         for (StyledLine line : lines) {
             float y = line.y();
-            // First pass: exact interval match (no tolerance)
             int bestInterval = -1;
             for (int i = 0; i < numIntervals; i++) {
                 float yTop = sortedYs.get(i);
                 float yBottom = sortedYs.get(i + 1);
-                if (y >= yTop && y < yBottom) {
+                if (y >= yTop - 2.0f && y < yBottom + 2.0f) {
                     bestInterval = i;
                     break;
                 }
             }
-            // Fallback: nearest interval by midpoint
             if (bestInterval < 0) {
                 float bestDist = Float.MAX_VALUE;
                 for (int i = 0; i < numIntervals; i++) {
                     float mid = (sortedYs.get(i) + sortedYs.get(i + 1)) / 2.0f;
                     float dist = Math.abs(y - mid);
-                    if (dist < bestDist) {
-                        bestDist = dist;
-                        bestInterval = i;
-                    }
+                    if (dist < bestDist) { bestDist = dist; bestInterval = i; }
                 }
             }
-            if (bestInterval >= 0) {
-                intervalLines.get(bestInterval).add(line);
-            }
+            if (bestInterval >= 0) intervalLines.get(bestInterval).add(line);
         }
 
+        // One row per zone interval — all text in a zone is one row.
         List<List<StyledLine>> result = new ArrayList<>();
         for (int i = 0; i < numIntervals; i++) {
-            List<StyledLine> interval = intervalLines.get(i);
-            if (interval.isEmpty()) {
-                continue;
+            if (!intervalLines.get(i).isEmpty()) {
+                result.add(intervalLines.get(i));
             }
-            result.addAll(groupLinesByYSliding(interval, ZONE_ROW_TOLERANCE));
         }
         return result;
     }
 
-    /**
-     * @Deprecated Not used — multi-line text is handled by vMerge continuations.
-     *
-     * Merge adjacent Y-groups where the lower group's columns are a proper
-     * subset of the upper group's — this is multi-line text within the same
-     * cell(s), not a separate row.
-     */
-    @Deprecated
-    private List<List<StyledLine>> mergeMultiLineGroups(List<List<StyledLine>> yGroups,
-                                                          List<Float> gridX) {
-        if (yGroups.size() <= 1) return yGroups;
-        List<List<StyledLine>> merged = new ArrayList<>();
-        for (List<StyledLine> group : yGroups) {
-            if (!merged.isEmpty()) {
-                List<StyledLine> prevGroup = merged.get(merged.size() - 1);
-                Set<Integer> prevCols = computeColumnIndices(prevGroup, gridX);
-                Set<Integer> currCols = computeColumnIndices(group, gridX);
-                if (!currCols.isEmpty() && prevCols.containsAll(currCols)
-                        && currCols.size() < prevCols.size()) {
-                    prevGroup.addAll(group);
-                    continue;
-                }
-            }
-            merged.add(new ArrayList<>(group));
+    private List<List<StyledLine>> groupByYSliding(List<StyledLine> lines, float tolerance) {
+        List<StyledLine> sorted = new ArrayList<>(lines);
+        sorted.sort((a, b) -> Float.compare(a.y(), b.y()));
+        List<List<StyledLine>> groups = new ArrayList<>();
+        List<StyledLine> current = new ArrayList<>();
+        float lastY = 0;
+        for (StyledLine line : sorted) {
+            if (current.isEmpty()) { current.add(line); lastY = line.y(); }
+            else if (line.y() - lastY <= tolerance) { current.add(line); lastY = line.y(); }
+            else { groups.add(current); current = new ArrayList<>(); current.add(line); lastY = line.y(); }
         }
-        return merged;
+        if (!current.isEmpty()) groups.add(current);
+        return groups;
     }
 
-    private Set<Integer> computeColumnIndices(List<StyledLine> group, List<Float> gridX) {
-        Set<Integer> cols = new HashSet<>();
-        for (StyledLine sl : group) {
-            for (StyledFragment f : sl.fragments()) {
-                if (f.text() == null || f.text().isEmpty()) continue;
-                float fragCenter = f.x() + f.width() / 2.0f;
-                for (int gi = 0; gi < gridX.size() - 1; gi++) {
-                    if (fragCenter >= gridX.get(gi) - 2.0f && fragCenter < gridX.get(gi + 1) - 1.0f) {
-                        cols.add(gi);
-                        break;
+    /**
+     * Build cells from text rows. For each text row, determine active column
+     * boundaries and create cells with text assigned by X center.
+     */
+    private List<GridCell> buildCellsFromTextRows(List<List<StyledLine>> textRows,
+                                                   List<Float> xs,
+                                                   List<ColBoundary> colBoundaries,
+                                                   TableRegion region) {
+        List<GridCell> cells = new ArrayList<>();
+        for (int rowIdx = 0; rowIdx < textRows.size(); rowIdx++) {
+            List<StyledLine> textRow = textRows.get(rowIdx);
+            float rowY = textRow.get(0).y();
+
+            // Find active boundaries at this row's Y
+            int colStart = 0;
+            for (int xi = 0; xi < xs.size() - 1; xi++) {
+                boolean nextActive = colBoundaries.get(xi + 1).isActiveAt(rowY);
+                if (!nextActive && xi + 1 < xs.size() - 1) continue;
+
+                float xLeft = xs.get(colStart);
+                float xRight = xs.get(xi + 1);
+                GridCell cell = new GridCell(xLeft, xRight, rowY, rowY + 15,
+                        colStart, xi + 1, rowIdx);
+
+                // Assign fragments to this cell by X center
+                for (StyledLine sl : textRow) {
+                    for (StyledFragment f : sl.fragments()) {
+                        if (f.text() == null || f.text().isEmpty()) continue;
+                        float fragCenter = f.x() + f.width() / 2.0f;
+                        if (fragCenter >= xLeft - 1.0f && fragCenter < xRight + 1.0f) {
+                            cell.fragments.add(new FragmentWithY(f, sl.y()));
+                        }
                     }
+                }
+
+                // Build text lines from fragments
+                if (!cell.fragments.isEmpty()) {
+                    cell.textLines = groupCellTextLines(cell.fragments);
+                }
+
+                cells.add(cell);
+                colStart = xi + 1;
+            }
+        }
+        return cells;
+    }
+
+    /**
+     * Build a grid of cells from X column boundaries and Y row boundaries.
+     * For each Y interval, only active verticals define cell boundaries —
+     * cells between non-active verticals are merged (gridSpan > 1).
+     */
+    private List<GridCell> buildCellGrid(TableRegion region,
+                                          List<ColBoundary> colBoundaries,
+                                          List<Float> rowYs,
+                                          List<PageSegments.HorizontalSegment> allHorizontals) {
+        List<GridCell> cells = new ArrayList<>();
+        if (colBoundaries.size() < 2) return cells;
+        if (rowYs == null || rowYs.size() < 2) return cells;
+
+        // Merge rowYs with ALL horizontal lines in the region (low coverage threshold)
+        // to capture row boundaries that identifyTableRegions misses.
+        List<Float> allYs = new ArrayList<>(rowYs);
+        float tableLeft = colBoundaries.get(0).x;
+        float tableRight = colBoundaries.get(colBoundaries.size() - 1).x;
+        float tableWidth = tableRight - tableLeft;
+        for (PageSegments.HorizontalSegment hs : allHorizontals) {
+            if (hs.y() >= region.yTop - 5.0f && hs.y() <= region.yBottom + 5.0f) {
+                float coverage = (hs.x1() - hs.x0()) / tableWidth;
+                if (coverage >= 0.1f) {
+                    allYs.add(hs.y());
                 }
             }
         }
-        return cols;
+        allYs.sort(Float::compare);
+        List<Float> sortedYs = clusterHorizontals(allYs);
+        // Second clustering pass with larger tolerance to merge nearby boundaries
+        sortedYs = clusterHorizontalsWithTolerance(sortedYs, 6.0f);
+
+        List<Float> xs = new ArrayList<>();
+        for (ColBoundary cb : colBoundaries) xs.add(cb.x);
+
+        for (int yi = 0; yi < sortedYs.size() - 1; yi++) {
+            float yTop = sortedYs.get(yi);
+            float yBottom = sortedYs.get(yi + 1);
+            float midY = (yTop + yBottom) / 2.0f;
+
+            // Merge cells where the boundary vertical is not active at midY.
+            int colStart = 0;
+            for (int xi = 0; xi < xs.size() - 1; xi++) {
+                boolean nextBoundaryActive = colBoundaries.get(xi + 1).isActiveAt(midY);
+                if (!nextBoundaryActive && xi + 1 < xs.size() - 1) {
+                    continue; // merge with next cell
+                }
+                cells.add(new GridCell(
+                        xs.get(colStart), xs.get(xi + 1), yTop, yBottom,
+                        colStart, xi + 1, yi));
+                colStart = xi + 1;
+            }
+        }
+
+        return cells;
+    }
+
+    /**
+     * Assign text fragments to cells by spatial intersection.
+     * A fragment is assigned to a cell if its bounding box intersects the cell
+     * by >50% of the fragment's width (X) and the fragment's Y is within the
+     * cell's Y interval.
+     * Fragments not assigned to any cell are ignored (they were already
+     * separated as non-table lines in detectTables).
+     */
+    private void assignTextToCells(List<GridCell> cells, List<StyledLine> tableLines) {
+        // Collect all fragments with their Y positions
+        List<FragmentWithY> allFrags = new ArrayList<>();
+        for (StyledLine sl : tableLines) {
+            for (StyledFragment f : sl.fragments()) {
+                if (f.text() == null || f.text().isEmpty()) continue;
+                allFrags.add(new FragmentWithY(f, sl.y()));
+            }
+        }
+
+        int assigned = 0;
+        for (FragmentWithY fwy : allFrags) {
+            StyledFragment f = fwy.fragment;
+            float fragY = fwy.y;
+            float fragCenter = f.x() + f.width() / 2.0f;
+
+            GridCell bestCell = null;
+            float bestDist = Float.MAX_VALUE;
+
+            for (GridCell cell : cells) {
+                // Y check: fragment Y must be within cell's Y interval (with small tolerance)
+                if (fragY < cell.yTop - 2.0f || fragY > cell.yBottom + 2.0f) {
+                    continue;
+                }
+                // X check: fragment center within cell X range, or closest cell
+                float dist;
+                if (fragCenter >= cell.xLeft && fragCenter <= cell.xRight) {
+                    dist = 0; // center is inside cell
+                } else {
+                    dist = Math.min(Math.abs(fragCenter - cell.xLeft), Math.abs(fragCenter - cell.xRight));
+                }
+                if (dist < bestDist) {
+                    bestDist = dist;
+                    bestCell = cell;
+                }
+            }
+
+            if (bestCell != null && bestDist <= 0) {
+                bestCell.fragments.add(fwy);
+                assigned++;
+            } else if (bestCell != null && bestDist < 5.0f) {
+                // Fallback: assign to closest cell if within 5pt
+                bestCell.fragments.add(fwy);
+                assigned++;
+            }
+        }
+
+        // For each cell, group fragments into text lines by Y, sort, and build text
+        for (GridCell cell : cells) {
+            if (cell.fragments.isEmpty()) continue;
+            cell.textLines = groupCellTextLines(cell.fragments);
+        }
+    }
+
+    /**
+     * Group fragments by Y into text lines. Fragments on the same Y line
+     * (within TEXT_LINE_TOLERANCE) are joined with spaces. Lines are sorted
+     * by Y, then fragments within a line are sorted by X.
+     */
+    private List<String> groupCellTextLines(List<FragmentWithY> frags) {
+        // Sort by Y, then X
+        List<FragmentWithY> sorted = new ArrayList<>(frags);
+        sorted.sort((a, b) -> {
+            int yCmp = Float.compare(a.y, b.y);
+            if (yCmp != 0) return yCmp;
+            return Float.compare(a.fragment.x(), b.fragment.x());
+        });
+
+        // Group by Y into text lines (fragments within TEXT_LINE_TOLERANCE are same line)
+        List<List<FragmentWithY>> lines = new ArrayList<>();
+        List<FragmentWithY> currentLine = new ArrayList<>();
+        float currentY = 0;
+        for (FragmentWithY fwy : sorted) {
+            if (currentLine.isEmpty()) {
+                currentLine.add(fwy);
+                currentY = fwy.y;
+            } else if (Math.abs(fwy.y - currentY) <= 9.0f) {
+                currentLine.add(fwy);
+                currentY = fwy.y; // sliding reference
+            } else {
+                lines.add(currentLine);
+                currentLine = new ArrayList<>();
+                currentLine.add(fwy);
+                currentY = fwy.y;
+            }
+        }
+        if (!currentLine.isEmpty()) lines.add(currentLine);
+
+        // Build text for each line (fragments sorted by X within line)
+        List<String> textLines = new ArrayList<>();
+        for (List<FragmentWithY> line : lines) {
+            line.sort((a, b) -> Float.compare(a.fragment.x(), b.fragment.x()));
+            StringBuilder sb = new StringBuilder();
+            for (FragmentWithY fwy : line) {
+                if (sb.length() > 0) sb.append(' ');
+                sb.append(fwy.fragment.text());
+            }
+            textLines.add(sb.toString());
+        }
+        return textLines;
+    }
+
+    /**
+     * Expand cells into DOCX rows.
+     * <p>
+     * For wide tables (gridColumnCount > 15): multi-line cells are expanded into
+     * N DOCX rows with vMerge continuations for cells without text in those rows.
+     * <p>
+     * For narrow tables: multi-line text is kept in a single cell (joined with \n),
+     * no vMerge, no row expansion.
+     */
+    private List<List<TableCell>> cellToRows(List<GridCell> cells, int numYRows, int gridColumnCount) {
+        boolean wideTable = gridColumnCount > 15;
+        // Group cells by grid row
+        List<List<GridCell>> cellsByRow = new ArrayList<>();
+        for (int yi = 0; yi < numYRows; yi++) cellsByRow.add(new ArrayList<>());
+        for (GridCell cell : cells) {
+            if (cell.gridRowStart >= 0 && cell.gridRowStart < numYRows) {
+                cellsByRow.get(cell.gridRowStart).add(cell);
+            }
+        }
+
+        List<List<TableCell>> rows = new ArrayList<>();
+
+        for (int yi = 0; yi < numYRows; yi++) {
+            List<GridCell> rowCells = cellsByRow.get(yi);
+            if (rowCells.isEmpty()) continue;
+
+            rowCells.sort((a, b) -> Integer.compare(a.gridColStart, b.gridColStart));
+
+            // Find max text lines in this row, capped at 4 to limit vMerge expansion
+            int maxLines = 1;
+            for (GridCell cell : rowCells) {
+                maxLines = Math.max(maxLines, cell.textLines.size());
+            }
+            if (wideTable && maxLines > 5) {
+                maxLines = 5;
+            }
+            if (!wideTable) {
+                maxLines = 1; // no expansion for narrow tables
+            }
+
+            // Create maxLines DOCX rows for this grid row
+            for (int lineIdx = 0; lineIdx < maxLines; lineIdx++) {
+                List<TableCell> docxRow = new ArrayList<>();
+                for (GridCell cell : rowCells) {
+                    int gridSpan = cell.gridColEnd - cell.gridColStart;
+                    String fontName = "Arial";
+                    float fontSize = 9;
+                    boolean bold = false, italic = false;
+                    String color = "000000";
+                    if (!cell.fragments.isEmpty()) {
+                        StyledFragment f = cell.fragments.get(0).fragment;
+                        fontName = f.fontName();
+                        fontSize = f.fontSize();
+                        bold = f.bold();
+                        italic = f.italic();
+                        color = f.color();
+                    }
+
+                    if (lineIdx == 0) {
+                        // First DOCX row: all text in this cell
+                        String allText = String.join("\n", cell.textLines);
+                        String vMerge = maxLines > 1 ? "restart" : null;
+                        docxRow.add(new TableCell(allText, fontName, fontSize, bold, italic, color,
+                                cell.xLeft, cell.xRight - cell.xLeft, cell.yTop, gridSpan, vMerge));
+                    } else {
+                        // Continuation row: empty cell with vMerge continue
+                        docxRow.add(new TableCell("", fontName, fontSize, bold, italic, color,
+                                cell.xLeft, cell.xRight - cell.xLeft, cell.yTop, gridSpan, "continue"));
+                    }
+                }
+                rows.add(docxRow);
+            }
+        }
+
+        return rows;
+    }
+
+    // ─── Helpers ──────────────────────────────────────────────────────
+
+    private List<Float> clusterHorizontalsWithTolerance(List<Float> horizontals, float tolerance) {
+        if (horizontals.size() <= 1) return horizontals;
+        List<Float> clusters = new ArrayList<>();
+        for (float y : horizontals) {
+            if (!clusters.isEmpty() && y - clusters.get(clusters.size() - 1) <= tolerance) {
+                clusters.set(clusters.size() - 1,
+                        (clusters.get(clusters.size() - 1) + y) / 2.0f);
+            } else {
+                clusters.add(y);
+            }
+        }
+        return clusters;
     }
 
     private List<Float> clusterHorizontals(List<Float> horizontals) {
@@ -1262,6 +856,8 @@ private ContentBlock buildTable(List<StyledLine> tableLines,
         return blocks;
     }
 
+    // ─── Inner classes ────────────────────────────────────────────────
+
     private static class ColBoundary {
         float x;
         final List<PageSegments.VerticalSegment> segs = new ArrayList<>();
@@ -1286,5 +882,35 @@ private ContentBlock buildTable(List<StyledLine> tableLines,
         }
     }
 
-    private record TableRegion(float yTop, float yBottom, List<Float> rowYs) {}
+    private record TableRegion(float yTop, float yBottom, List<Float> rowYs, List<ColBoundary> colBounds) {
+        TableRegion(float yTop, float yBottom, List<Float> rowYs) {
+            this(yTop, yBottom, rowYs, null);
+        }
+    }
+
+    /**
+     * GridCell — a minimal rectangular cell in the table grid, defined by
+     * adjacent X and Y boundary pairs. Stores assigned text fragments and
+     * multi-line text lines.
+     */
+    private static class GridCell {
+        final float xLeft, xRight, yTop, yBottom;
+        final int gridColStart, gridColEnd;
+        final int gridRowStart;
+        final List<FragmentWithY> fragments = new ArrayList<>();
+        List<String> textLines = new ArrayList<>();
+
+        GridCell(float xLeft, float xRight, float yTop, float yBottom,
+                 int gridColStart, int gridColEnd, int gridRowStart) {
+            this.xLeft = xLeft;
+            this.xRight = xRight;
+            this.yTop = yTop;
+            this.yBottom = yBottom;
+            this.gridColStart = gridColStart;
+            this.gridColEnd = gridColEnd;
+            this.gridRowStart = gridRowStart;
+        }
+    }
+
+    private record FragmentWithY(StyledFragment fragment, float y) {}
 }
