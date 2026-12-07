@@ -732,7 +732,7 @@ public class LineBasedTableDetector {
             line.sort((a, b) -> Float.compare(a.fragment.x(), b.fragment.x()));
             StringBuilder sb = new StringBuilder();
             for (FragmentWithY fwy : line) {
-                if (sb.length() > 0) sb.append(' ');
+                if (sb.length() > 0 && sb.charAt(sb.length() - 1) != ' ') sb.append(' ');
                 sb.append(fwy.fragment.text());
             }
             textLines.add(sb.toString());

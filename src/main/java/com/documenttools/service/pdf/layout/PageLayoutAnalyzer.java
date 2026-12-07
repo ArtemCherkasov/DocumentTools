@@ -132,7 +132,7 @@ public class PageLayoutAnalyzer {
                     && LineBasedTableDetector.maxTableCols(blocks) == 0) {
                 List<ContentBlock> lineBased = lineBasedDetector.detectTables(segments, lines, col);
                 if (lineBased != null && LineBasedTableDetector.maxTableCols(lineBased) > 0) {
-                    blocks = lineBased;
+                    blocks = mergeTextAndLineBased(blocks, lineBased);
                 }
             }
             blocks = MarkerSplitter.splitBlocksAtMidMarkers(blocks);
@@ -161,26 +161,33 @@ public class PageLayoutAnalyzer {
 
     /**
      * Merge text-branch blocks with line-based blocks: preserve text-branch
-     * ParagraphBlocks whose Y is OUTSIDE table regions, and keep all
-     * line-based blocks (tables + fallback text inside regions).
+     * ParagraphBlocks that appear BEFORE the first table (header text that
+     * falls inside the table region but isn't part of the columnar structure).
+     * All line-based blocks are kept as-is.
      */
     private List<ContentBlock> mergeTextAndLineBased(List<ContentBlock> textBlocks,
                                                       List<ContentBlock> lineBased) {
-        List<float[]> tableRanges = tableYRanges(lineBased);
+        // Find Y of the first table in line-based blocks
+        float firstTableY = Float.MAX_VALUE;
+        for (ContentBlock b : lineBased) {
+            if (b instanceof ContentBlock.TableBlock) {
+                firstTableY = Math.min(firstTableY, blockY(b));
+            }
+        }
 
         List<ContentBlock> result = new ArrayList<>();
 
-        // Keep text-branch ParagraphBlocks OUTSIDE table regions
+        // Keep text-branch ParagraphBlocks BEFORE the first table only
         for (ContentBlock b : textBlocks) {
-            if (b instanceof ContentBlock.ParagraphBlock pb) {
+            if (b instanceof ContentBlock.ParagraphBlock) {
                 float y = blockY(b);
-                if (!isInsideAnyRange(y, tableRanges)) {
+                if (y < firstTableY - MERGE_Y_TOLERANCE) {
                     result.add(b);
                 }
             }
         }
 
-        // Keep all line-based blocks (tables + text inside regions)
+        // Keep all line-based blocks
         result.addAll(lineBased);
 
         // Sort by Y position
