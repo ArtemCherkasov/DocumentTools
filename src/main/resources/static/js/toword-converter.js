@@ -6,6 +6,8 @@
     var pdfFile = null;
     var currentUrl = null;
     var fileInput = null;
+    var downloadForm = null;
+    var downloadFrame = null;
 
     document.addEventListener('DOMContentLoaded', function () {
         uploadPdfBtn = document.getElementById('uploadPdfBtn');
@@ -13,10 +15,28 @@
         pdfEmbed     = document.getElementById('pdfEmbed');
         pdfEmpty     = document.getElementById('pdfEmpty');
 
-        /* Hidden file input for PDF upload */
+        /* Hidden iframe receives the response so the page itself never navigates. */
+        downloadFrame = document.createElement('iframe');
+        downloadFrame.name = 'pdfToWordDownloadFrame';
+        downloadFrame.style.display = 'none';
+        document.body.appendChild(downloadFrame);
+
+        /* Hidden form posts the selected PDF straight to the converter endpoint.
+           The server answers with Content-Disposition: attachment, so the browser
+           downloads the DOCX instead of redirecting the tab to a blob: URL. */
+        downloadForm = document.createElement('form');
+        downloadForm.method = 'POST';
+        downloadForm.action = '/api/documents/pdf-to-word';
+        downloadForm.enctype = 'multipart/form-data';
+        downloadForm.target = downloadFrame.name;
+        downloadForm.style.display = 'none';
+        document.body.appendChild(downloadForm);
+
         fileInput = document.createElement('input');
         fileInput.type = 'file';
+        fileInput.name = 'file';
         fileInput.accept = 'application/pdf';
+        downloadForm.appendChild(fileInput);
 
         uploadPdfBtn.addEventListener('click', function () { fileInput.click(); });
         fileInput.addEventListener('change', onFileSelected);
@@ -38,9 +58,6 @@
         pdfEmbed.removeAttribute('hidden');
         pdfEmpty.setAttribute('hidden', '');
         saveWordBtn.disabled = false;
-
-        /* Reset so the same file can be re-selected later */
-        fileInput.value = '';
     }
 
     /* ---------- Save Word (convert + download) ---------- */
@@ -53,35 +70,17 @@
         var originalLabel = labelEl.textContent;
         labelEl.textContent = '…';
 
-        var formData = new FormData();
-        formData.append('file', pdfFile);
+        var restored = false;
+        function restore() {
+            if (restored) return;
+            restored = true;
+            saveWordBtn.disabled = false;
+            labelEl.textContent = originalLabel;
+        }
 
-        fetch('/api/documents/pdf-to-word', { method: 'POST', body: formData })
-            .then(function (res) {
-                if (!res.ok) throw new Error('Conversion failed');
-                return res.arrayBuffer();
-            })
-            .then(function (buf) {
-                var blob = new Blob([buf], {
-                    type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-                });
-                var url = URL.createObjectURL(blob);
-                var a = document.createElement('a');
-                a.href = url;
-                a.download = 'converted.docx';
-                document.body.appendChild(a);
-                a.click();
-                document.body.removeChild(a);
-                URL.revokeObjectURL(url);
-            })
-            .catch(function (err) {
-                console.error('PDF to Word error:', err);
-                pdfEmpty.textContent = 'Ошибка конвертации PDF в Word.';
-                pdfEmpty.removeAttribute('hidden');
-            })
-            .finally(function () {
-                saveWordBtn.disabled = false;
-                labelEl.textContent = originalLabel;
-            });
+        downloadFrame.onload = restore;
+        downloadForm.submit();
+        /* Browsers may skip the iframe load event for attachment responses. */
+        setTimeout(restore, 5000);
     }
 })();

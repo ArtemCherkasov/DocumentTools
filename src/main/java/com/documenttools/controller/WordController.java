@@ -1,6 +1,7 @@
 package com.documenttools.controller;
 
 import com.documenttools.service.WordService;
+import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -41,7 +42,9 @@ public class WordController {
             HttpHeaders headers = new HttpHeaders();
             headers.setContentType(MediaType.parseMediaType(
                     "application/vnd.openxmlformats-officedocument.wordprocessingml.document"));
-            headers.setContentDispositionFormData("attachment", "converted.docx");
+            headers.setContentDisposition(ContentDisposition.attachment()
+                    .filename("converted.docx")
+                    .build());
             headers.setContentLength(docxBytes.length);
 
             return ResponseEntity.ok().headers(headers).body(docxBytes);
