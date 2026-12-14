@@ -67,7 +67,7 @@ export const DEFAULT_STYLE = {
     italic:        false,
     underline:     false,
     strikethrough: false,
-    align:         'left',   // 'left' | 'center' | 'right'
+    align:         'left',   // 'left' | 'center' | 'right' | 'justify'
     lineSpacing:   1.0,
     bgColor:       'transparent',
     textColor:     '#333333'

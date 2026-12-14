@@ -29,8 +29,6 @@ import org.openxmlformats.schemas.wordprocessingml.x2006.main.STTextDirection;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.STVAnchor;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.STWrap;
 
-import java.awt.Font;
-import java.awt.font.FontRenderContext;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -38,8 +36,6 @@ import java.util.List;
 
 /** Текст DOCX: абзацы вне таблиц в потоке и содержимое ячеек. */
 final class DocxTextRenderer {
-
-    private static final FontRenderContext FRC = new FontRenderContext(null, true, true);
 
     private DocxTextRenderer() {
     }
@@ -493,24 +489,6 @@ final class DocxTextRenderer {
 
     /** Ширина текста в пунктах для гарнитуры и размера из PDF. */
     private static float textWidth(String text, TextStyle style) {
-        try {
-            int awtStyle = Font.PLAIN;
-            if (style.bold()) {
-                awtStyle |= Font.BOLD;
-            }
-            if (style.italic()) {
-                awtStyle |= Font.ITALIC;
-            }
-            Font font = new Font(style.fontName(), awtStyle, 12)
-                    .deriveFont(style.fontSize());
-            // Если гарнитуры нет в системе, Word всё равно подставит другую,
-            // и наша оценка ширины станет неверной — лучше не масштабировать.
-            if (!font.getFamily().equalsIgnoreCase(style.fontName())) {
-                return 0f;
-            }
-            return (float) font.getStringBounds(text, FRC).getWidth();
-        } catch (RuntimeException exception) {
-            return 0f;
-        }
+        return DocxFontMetrics.textWidth(text, style);
     }
 }

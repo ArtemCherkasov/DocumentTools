@@ -68,19 +68,39 @@
 .tb-btn .glyph-underline { text-decoration: underline; font-size: 15px; }
 .tb-btn .glyph-strike  { text-decoration: line-through; font-size: 13px; }
 
-/* Align icons drawn with CSS lines */
+/* Align icons drawn with CSS lines (3 bars, like the reference) */
 .align-icon {
     display: inline-flex;
     flex-direction: column;
-    gap: 2px;
-    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    width: 16px;
+    height: 14px;
 }
 .align-icon span {
     display: block;
     height: 2px;
-    background: var(--color-ui-text);
     border-radius: 1px;
+    background: currentColor;
 }
+
+/* Left: bars share the left edge, lengths vary */
+.align-left span { align-self: flex-start; }
+.align-left span:nth-child(1) { width: 16px; }
+.align-left span:nth-child(2) { width: 12px; }
+.align-left span:nth-child(3) { width: 8px; }
+
+/* Center: equal bars centred */
+.align-center span { align-self: center; width: 13px; }
+
+/* Right: bars share the right edge, lengths vary */
+.align-right span { align-self: flex-end; }
+.align-right span:nth-child(1) { width: 16px; }
+.align-right span:nth-child(2) { width: 12px; }
+.align-right span:nth-child(3) { width: 8px; }
+
+/* Justify: equal bars stretched to both edges */
+.align-justify span { align-self: stretch; }
 
 /* Font size increase/decrease icons */
 .font-size-icon {

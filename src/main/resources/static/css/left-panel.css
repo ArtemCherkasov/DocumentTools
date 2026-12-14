@@ -44,8 +44,38 @@
     text-align: center;
 }
 
-.tool-btn .tool-label .chevron {
+.tool-btn .tool-label .chevron,
+.tool-btn > .chevron {
     font-size: 9px;
+    line-height: 1;
+}
+
+/* Table adder — square light-gray trigger with grid icon, like the design */
+#insertTableBtn {
+    align-self: center;
+    width: 74px;
+    height: 78px;
+    padding: 8px 4px 4px;
+    gap: 3px;
+    background: #f0f0f0;
+    border-radius: 2px;
+}
+
+#insertTableBtn:hover,
+#insertTableBtn.open {
+    background: #e4e4e4;
+}
+
+#insertTableBtn .tool-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+}
+
+#insertTableBtn .tool-icon svg {
+    display: block;
+    width: 26px;
+    height: 26px;
 }
 
 /* Non-functional placeholder buttons (kept for future use) */

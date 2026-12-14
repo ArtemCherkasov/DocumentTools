@@ -19,12 +19,19 @@
 
         output.addEventListener('input', updateSaveState);
         saveBtn.addEventListener('click', onSave);
+        updateSaveState();
     });
 
+    function cleanSource() {
+        return output.value.replace(/^\uFEFF/, '');
+    }
+
     function beautify() {
+        var text = cleanSource();
+        if (!text.trim()) return;
         try {
-            var parsed = JSON.parse(output.value);
-            output.value = JSON.stringify(parsed, null, 2);
+            JSON.parse(text);
+            output.value = formatJson(text, '  ');
         } catch (e) {
             alert('Невалидный JSON: ' + e.message);
         }
@@ -32,41 +39,144 @@
     }
 
     function minify() {
+        var text = cleanSource();
+        if (!text.trim()) return;
         try {
-            var parsed = JSON.parse(output.value);
-            output.value = JSON.stringify(parsed);
+            JSON.parse(text);
+            output.value = formatJson(text, '');
         } catch (e) {
             alert('Невалидный JSON: ' + e.message);
         }
         updateSaveState();
     }
 
-    function unescape() {
-        var text = output.value.trim();
-        if ((text.startsWith('"') && text.endsWith('"')) ||
-            (text.startsWith("'") && text.endsWith("'"))) {
-            var inner = text.slice(1, -1);
-            output.value = inner.replace(/\\(.)/g, function (_, ch) {
-                switch (ch) {
-                    case '"': return '"';
-                    case "'": return "'";
-                    case 'n': return '\n';
-                    case 't': return '\t';
-                    case '\\': return '\\';
-                    default: return '\\' + ch;
-                }
-            });
+    /**
+     * Formats JSON text token-by-token so that duplicate keys, big numbers
+     * and escape sequences in strings are preserved verbatim.
+     * JSON.parse is only used for validation by the callers.
+     */
+    function formatJson(text, indentUnit) {
+        var result = '';
+        var depth = 0;
+        var i = 0;
+        var len = text.length;
+        var pretty = indentUnit.length > 0;
+        var newline = pretty ? '\n' : '';
+        var space = pretty ? ' ' : '';
+
+        function currentIndent() {
+            var s = '';
+            for (var k = 0; k < depth; k++) s += indentUnit;
+            return s;
         }
+
+        while (i < len) {
+            var ch = text.charAt(i);
+
+            if (ch === '"') {
+                var start = i;
+                i++;
+                while (i < len) {
+                    var c = text.charAt(i);
+                    if (c === '\\') {
+                        i += 2;
+                        continue;
+                    }
+                    i++;
+                    if (c === '"') break;
+                }
+                result += text.slice(start, i);
+                continue;
+            }
+
+            if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') {
+                i++;
+                continue;
+            }
+
+            if (ch === '{' || ch === '[') {
+                var close = ch === '{' ? '}' : ']';
+                var j = i + 1;
+                while (j < len && /\s/.test(text.charAt(j))) j++;
+                if (text.charAt(j) === close) {
+                    result += ch + close;
+                    i = j + 1;
+                    continue;
+                }
+                result += ch + newline;
+                depth++;
+                result += currentIndent();
+                i++;
+                continue;
+            }
+
+            if (ch === '}' || ch === ']') {
+                depth--;
+                result += newline + currentIndent() + ch;
+                i++;
+                continue;
+            }
+
+            if (ch === ',') {
+                result += ',' + newline + currentIndent();
+                i++;
+                continue;
+            }
+
+            if (ch === ':') {
+                result += ':' + space;
+                i++;
+                continue;
+            }
+
+            var litStart = i;
+            while (i < len) {
+                var lc = text.charAt(i);
+                if (lc === ',' || lc === '}' || lc === ']' || lc === ':' ||
+                    lc === ' ' || lc === '\t' || lc === '\n' || lc === '\r') break;
+                i++;
+            }
+            result += text.slice(litStart, i);
+        }
+        return result;
+    }
+
+    function unescape() {
+        var text = cleanSource().trim();
+        if (!text) return;
+        var first = text.charAt(0);
+        var last = text.charAt(text.length - 1);
+        if (text.length >= 2 && (first === '"' || first === "'") && first === last) {
+            text = text.slice(1, -1);
+        }
+        output.value = decodeEscapes(text);
         updateSaveState();
     }
 
+    function decodeEscapes(text) {
+        return text.replace(/\\(u[0-9a-fA-F]{4}|[\s\S])/g, function (match, seq) {
+            if (seq.charAt(0) === 'u') {
+                return String.fromCharCode(parseInt(seq.slice(1), 16));
+            }
+            switch (seq) {
+                case '"': return '"';
+                case "'": return "'";
+                case '/': return '/';
+                case '\\': return '\\';
+                case 'b': return '\b';
+                case 'f': return '\f';
+                case 'n': return '\n';
+                case 'r': return '\r';
+                case 't': return '\t';
+                default: return match;
+            }
+        });
+    }
+
     function escape() {
-        var text = output.value;
-        output.value = '"' + text
-            .replace(/\\/g, '\\\\')
-            .replace(/"/g, '\\"')
-            .replace(/\n/g, '\\n')
-            .replace(/\t/g, '\\t') + '"';
+        var text = cleanSource();
+        if (!text) return;
+        output.value = JSON.stringify(text);
         updateSaveState();
     }
 

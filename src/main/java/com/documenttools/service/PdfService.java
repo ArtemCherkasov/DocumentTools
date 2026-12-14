@@ -163,12 +163,16 @@ public class PdfService {
         float  lineSpace = (float) style.getLineSpacing();
         Color  textColor = parseColor(style.getTextColor(), Color.BLACK);
 
-        String[] lines = block.getText().split("\\n", -1);
+        float contentWidth = Math.max(fontSize, w - 2 * PADDING_X);
+        List<String> lines = wrapText(block.getText(), font, fontSize, contentWidth);
+        float lineStep = fontSize * lineSpace;
         float startY = y + h - PADDING_Y - fontSize;
 
-        for (int i = 0; i < lines.length; i++) {
-            String line  = lines[i];
-            float  lineY = startY - i * fontSize * lineSpace;
+        for (int i = 0; i < lines.size(); i++) {
+            String line  = lines.get(i);
+            float  lineY = startY - i * lineStep;
+            if (lineY < y) break; // clip to block bounds, like overflow:hidden in the editor
+            if (line.isEmpty()) continue;
             float  textX = calculateTextX(line, style.getAlign(), x, w, font, fontSize);
 
             content.beginText();
@@ -261,19 +265,24 @@ public class PdfService {
                     float fontSize = cellStyle.getFontSize() * PX_TO_PT;
                     Color textColor = parseColor(cellStyle.getTextColor(), Color.BLACK);
 
-                    String[] lines = cell.getText().split("\\n", -1);
+                    float cellBorder = borderWidth > 0 ? borderWidth * PX_TO_PT : 0f;
+                    float contentWidth = Math.max(fontSize, colWidths[c] - 2 * PADDING_X - cellBorder);
+                    List<String> lines = wrapText(cell.getText(), font, fontSize, contentWidth);
+                    float lineStep = fontSize * (float) cellStyle.getLineSpacing();
                     float startY = cellY + rowHeights[r] - PADDING_Y - fontSize;
 
-                    for (int i = 0; i < lines.length; i++) {
-                        float lineY = startY - i * fontSize * (float) cellStyle.getLineSpacing();
+                    for (int i = 0; i < lines.size(); i++) {
+                        String line = lines.get(i);
+                        float lineY = startY - i * lineStep;
                         if (lineY < cellY) break; // don't overflow cell
-                        float textX = calculateTextX(lines[i], cellStyle.getAlign(), cellX, colWidths[c], font, fontSize);
+                        if (line.isEmpty()) continue;
+                        float textX = calculateTextX(line, cellStyle.getAlign(), cellX, colWidths[c], font, fontSize);
 
                         content.beginText();
                         content.setFont(font, fontSize);
                         content.setNonStrokingColor(textColor);
                         content.newLineAtOffset(textX, lineY);
-                        content.showText(lines[i]);
+                        content.showText(line);
                         content.endText();
                     }
                 }
@@ -324,6 +333,96 @@ public class PdfService {
             }
         }
         return cache.get(key);
+    }
+
+    /* ---------------------------------------------------------------------- */
+    /*  Text wrapping (mirrors the editor's word-wrap + overflow-wrap: break-word) */
+    /* ---------------------------------------------------------------------- */
+
+    /**
+     * Splits text into rendered lines: explicit line breaks are preserved and
+     * lines wider than {@code maxWidth} are wrapped at whitespace, falling back
+     * to character breaks for words that do not fit on a line by themselves.
+     */
+    private List<String> wrapText(String text, PDFont font, float fontSize, float maxWidth)
+            throws IOException {
+        List<String> lines = new ArrayList<>();
+        if (text == null) return lines;
+
+        String normalized = text.replace("\r\n", "\n")
+                                .replace('\r', '\n')
+                                .replace("\t", "        ");
+        String[] paragraphs = normalized.split("\n", -1);
+        for (String paragraph : paragraphs) {
+            if (paragraph.isEmpty()) {
+                lines.add("");
+            } else {
+                wrapParagraph(paragraph, font, fontSize, maxWidth, lines);
+            }
+        }
+        return lines;
+    }
+
+    private void wrapParagraph(String paragraph, PDFont font, float fontSize,
+                               float maxWidth, List<String> out) throws IOException {
+        int len = paragraph.length();
+        int i = 0;
+        StringBuilder line = new StringBuilder();
+
+        while (i < len) {
+            boolean isSpace = Character.isWhitespace(paragraph.charAt(i));
+            int j = i;
+            while (j < len && Character.isWhitespace(paragraph.charAt(j)) == isSpace) j++;
+            String token = paragraph.substring(i, j);
+            i = j;
+
+            if (isSpace) {
+                // Trailing spaces at a wrap point are dropped, as in CSS
+                if (line.length() > 0 && measure(line + token, font, fontSize) > maxWidth) {
+                    out.add(rstrip(line.toString()));
+                    line.setLength(0);
+                } else {
+                    line.append(token);
+                }
+                continue;
+            }
+
+            if (measure(line + token, font, fontSize) <= maxWidth) {
+                line.append(token);
+                continue;
+            }
+
+            if (line.length() > 0) {
+                out.add(rstrip(line.toString()));
+                line.setLength(0);
+            }
+
+            if (measure(token, font, fontSize) <= maxWidth) {
+                line.append(token);
+            } else {
+                // overflow-wrap: break-word
+                for (int k = 0; k < token.length(); k++) {
+                    String ch = String.valueOf(token.charAt(k));
+                    if (line.length() > 0 && measure(line + ch, font, fontSize) > maxWidth) {
+                        out.add(line.toString());
+                        line.setLength(0);
+                    }
+                    line.append(ch);
+                }
+            }
+        }
+        out.add(rstrip(line.toString()));
+    }
+
+    private float measure(String text, PDFont font, float fontSize) throws IOException {
+        if (text.isEmpty()) return 0f;
+        return font.getStringWidth(text) / 1000f * fontSize;
+    }
+
+    private String rstrip(String text) {
+        int end = text.length();
+        while (end > 0 && Character.isWhitespace(text.charAt(end - 1))) end--;
+        return text.substring(0, end);
     }
 
     private float calculateTextX(String line, String align, float blockX, float blockW,

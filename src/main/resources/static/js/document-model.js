@@ -289,10 +289,6 @@ export class DocumentModel {
         if (!block || block.type !== 'table') return;
         block.rows++;
         block.rowRatios = this._evenRatios(block.rows);
-        for (let c = 0; c < block.cols; c++) {
-            block.cells.push([{ text: '', style: { ...DEFAULT_STYLE } }]);
-        }
-        // Actually push a full row
         block.cells = this._initCells(block.rows, block.cols, block.cells);
         this._emit('change', { type: 'update', block });
     }
@@ -303,16 +299,8 @@ export class DocumentModel {
         if (!block || block.type !== 'table' || block.rows <= 1) return;
         block.rows--;
         block.rowRatios = this._evenRatios(block.rows);
-        // Rebuild cells preserving remaining rows
-        const newCells = [];
-        for (let r = 0; r < block.rows; r++) {
-            const row = [];
-            for (let c = 0; c < block.cols; c++) {
-                row.push(block.cells[r * block.cols + c] || { text: '', style: { ...DEFAULT_STYLE } });
-            }
-            newCells.push(...row);
-        }
-        block.cells = newCells;
+        // Keep the first `rows` rows, dropping the last one
+        block.cells = this._initCells(block.rows, block.cols, block.cells);
         this._emit('change', { type: 'update', block });
     }
 
@@ -320,9 +308,21 @@ export class DocumentModel {
         this._checkpoint();
         const block = this.getBlock(blockId);
         if (!block || block.type !== 'table') return;
-        block.cols++;
+        const oldCols = block.cols;
+        block.cols = oldCols + 1;
         block.columnRatios = this._evenRatios(block.cols);
-        block.cells = this._initCells(block.rows, block.cols, block.cells);
+        // Remap cells because the row stride changed
+        const newCells = [];
+        for (let r = 0; r < block.rows; r++) {
+            for (let c = 0; c < block.cols; c++) {
+                if (c < oldCols && block.cells[r * oldCols + c]) {
+                    newCells.push(block.cells[r * oldCols + c]);
+                } else {
+                    newCells.push({ text: '', style: { ...DEFAULT_STYLE } });
+                }
+            }
+        }
+        block.cells = newCells;
         this._emit('change', { type: 'update', block });
     }
 
@@ -330,12 +330,13 @@ export class DocumentModel {
         this._checkpoint();
         const block = this.getBlock(blockId);
         if (!block || block.type !== 'table' || block.cols <= 1) return;
-        block.cols--;
+        const oldCols = block.cols;
+        block.cols = oldCols - 1;
         block.columnRatios = this._evenRatios(block.cols);
         const newCells = [];
         for (let r = 0; r < block.rows; r++) {
             for (let c = 0; c < block.cols; c++) {
-                newCells.push(block.cells[r * (block.cols + 1) + c] || { text: '', style: { ...DEFAULT_STYLE } });
+                newCells.push(block.cells[r * oldCols + c] || { text: '', style: { ...DEFAULT_STYLE } });
             }
         }
         block.cells = newCells;

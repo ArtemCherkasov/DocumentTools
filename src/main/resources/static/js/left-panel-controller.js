@@ -11,7 +11,7 @@
  *   "PDF"           → exports to PDF via server
  */
 
-import { DEFAULT_BLOCK_X, DEFAULT_BLOCK_Y, DEFAULT_BLOCK_WIDTH, DEFAULT_BLOCK_HEIGHT, DEFAULT_TABLE_ROWS, DEFAULT_TABLE_COLS } from './constants.js';
+import { DEFAULT_BLOCK_X, DEFAULT_BLOCK_Y, DEFAULT_BLOCK_WIDTH, DEFAULT_BLOCK_HEIGHT } from './constants.js';
 import { serializeDocument, getSerializedJSON, copyJsonToClipboard } from './json-serializer.js';
 
 export class LeftPanelController {
@@ -46,9 +46,9 @@ export class LeftPanelController {
             this._insertTextBlock();
         });
 
-        // Insert table
+        // Insert table — toggle the size picker
         this.$panel.find('#insertTableBtn').on('click', () => {
-            this._showTableConfigDialog();
+            this._showTablePicker();
         });
 
         // Insert image
@@ -93,45 +93,90 @@ export class LeftPanelController {
     }
 
     /**
-     * Show a table configuration dialog (rows × columns).
+     * Show (or close) the table size picker popover anchored to the toolbar button.
+     * A 7×7 grid with hover selection; header shows "Таблица <cols>x<rows>".
      * @private
      */
-    _showTableConfigDialog() {
-        const $overlay = $('<div>').addClass('modal-overlay');
-        const $modal = $('<div>').addClass('modal table-config-modal');
-        const $header = $('<div>').addClass('modal-header').text('Вставить таблицу');
-        const $close = $('<div>').addClass('modal-close').text('×').on('click', () => $overlay.remove());
-        $header.append($close);
-        $modal.append($header);
+    _showTablePicker() {
+        const $btn = this.$panel.find('#insertTableBtn');
 
-        const $body = $('<div>').addClass('table-config-body');
+        if (this._$tablePicker) {
+            this._closeTablePicker();
+            return;
+        }
 
-        // Rows input
-        const $rowsLabel = $('<label>').text('Строки:');
-        const $rowsInput = $('<input>').attr('type', 'number').attr('min', '1').attr('max', '20').val(DEFAULT_TABLE_ROWS);
-        $body.append($rowsLabel).append($rowsInput);
+        const GRID_ROWS = 7;
+        const GRID_COLS = 7;
+        const $picker = $('<div>').addClass('table-picker');
+        const $header = $('<div>').addClass('table-picker-header').text('Таблица 1x1');
+        const $grid   = $('<div>').addClass('table-picker-grid');
+        const $cells  = [];
 
-        // Cols input
-        const $colsLabel = $('<label>').text('Столбцы:');
-        const $colsInput = $('<input>').attr('type', 'number').attr('min', '1').attr('max', '20').val(DEFAULT_TABLE_COLS);
-        $body.append($colsLabel).append($colsInput);
+        const updateSelection = (rows, cols) => {
+            $header.text(`Таблица ${cols}x${rows}`);
+            for (let r = 0; r < GRID_ROWS; r++) {
+                for (let c = 0; c < GRID_COLS; c++) {
+                    $cells[r * GRID_COLS + c].toggleClass('active', r < rows && c < cols);
+                }
+            }
+        };
 
-        // OK button
-        const $okBtn = $('<button>').addClass('table-config-ok-btn').text('OK').on('click', () => {
-            const rows = Math.max(1, parseInt($rowsInput.val(), 10) || DEFAULT_TABLE_ROWS);
-            const cols = Math.max(1, parseInt($colsInput.val(), 10) || DEFAULT_TABLE_COLS);
-            $overlay.remove();
-            this._insertTable(rows, cols);
+        for (let r = 0; r < GRID_ROWS; r++) {
+            for (let c = 0; c < GRID_COLS; c++) {
+                const $cell = $('<div>')
+                    .addClass('table-picker-cell')
+                    .attr('data-row', r)
+                    .attr('data-col', c);
+                $cell.on('mouseenter', () => updateSelection(r + 1, c + 1));
+                $cell.on('click', () => {
+                    this._closeTablePicker();
+                    this._insertTable(r + 1, c + 1);
+                });
+                $cells.push($cell);
+                $grid.append($cell);
+            }
+        }
+
+        $picker.append($header).append($grid);
+        $('body').append($picker);
+        updateSelection(1, 1);
+
+        // Position next to the trigger button
+        const rect = $btn[0].getBoundingClientRect();
+        const pickerW = $picker.outerWidth();
+        const pickerH = $picker.outerHeight();
+        let left = rect.right - 12;
+        let top  = rect.top + 8;
+        if (left + pickerW > $(window).width() - 8) left = $(window).width() - pickerW - 8;
+        if (top + pickerH > $(window).height() - 8) top = $(window).height() - pickerH - 8;
+        $picker.css({ left: Math.max(8, left) + 'px', top: Math.max(8, top) + 'px' });
+
+        this._$tablePicker = $picker;
+        $btn.addClass('open');
+
+        $(document).on('mousedown.tablePicker', (e) => {
+            if ($(e.target).closest('.table-picker').length ||
+                $(e.target).closest('#insertTableBtn').length) return;
+            this._closeTablePicker();
         });
-        $body.append($okBtn);
-
-        $modal.append($body);
-        $overlay.append($modal);
-        $('body').append($overlay);
-
-        $overlay.on('click', (e) => {
-            if (e.target === $overlay[0]) $overlay.remove();
+        $(document).on('keydown.tablePicker', (e) => {
+            if (e.key === 'Escape') this._closeTablePicker();
         });
+        $(window).on('resize.tablePicker', () => this._closeTablePicker());
+    }
+
+    /**
+     * Close the table size picker and unbind its global listeners.
+     * @private
+     */
+    _closeTablePicker() {
+        if (this._$tablePicker) {
+            this._$tablePicker.remove();
+            this._$tablePicker = null;
+        }
+        this.$panel.find('#insertTableBtn').removeClass('open');
+        $(document).off('.tablePicker');
+        $(window).off('.tablePicker');
     }
 
     /**
@@ -142,12 +187,17 @@ export class LeftPanelController {
         const count = this.model.blocks.filter(b => b.pageId === this.model.activePageId).length;
         const offset = count * 20;
 
+        const page = this.model.getActivePage();
+        const pageW = page ? page.width : 794;
+        const width = Math.max(120, Math.min(cols * 110, pageW - DEFAULT_BLOCK_X - 20));
+        const height = Math.max(60, rows * 34);
+
         const block = this.model.addBlock({
             type:   'table',
             x:      DEFAULT_BLOCK_X + offset,
             y:      DEFAULT_BLOCK_Y + offset,
-            width:  400,
-            height: 200,
+            width,
+            height,
             rows,
             cols
         });

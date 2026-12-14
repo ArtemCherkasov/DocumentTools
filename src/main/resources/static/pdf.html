@@ -80,42 +80,40 @@
 
             <!-- 9. Align left -->
             <button class="tb-btn align-btn" id="alignLeftBtn" data-align="left" title="По левому краю">
-                <span class="align-icon">
-                    <span style="width:14px"></span>
-                    <span style="width:10px"></span>
-                    <span style="width:12px"></span>
-                    <span style="width:8px"></span>
+                <span class="align-icon align-left">
+                    <span></span><span></span><span></span>
                 </span>
             </button>
 
             <!-- 10. Align center -->
             <button class="tb-btn align-btn" id="alignCenterBtn" data-align="center" title="По центру">
-                <span class="align-icon">
-                    <span style="width:10px"></span>
-                    <span style="width:14px"></span>
-                    <span style="width:12px"></span>
-                    <span style="width:8px"></span>
+                <span class="align-icon align-center">
+                    <span></span><span></span><span></span>
                 </span>
             </button>
 
             <!-- 11. Align right -->
             <button class="tb-btn align-btn" id="alignRightBtn" data-align="right" title="По правому краю">
-                <span class="align-icon">
-                    <span style="width:14px"></span>
-                    <span style="width:8px"></span>
-                    <span style="width:12px"></span>
-                    <span style="width:10px"></span>
+                <span class="align-icon align-right">
+                    <span></span><span></span><span></span>
+                </span>
+            </button>
+
+            <!-- 12. Justify (fill width) -->
+            <button class="tb-btn align-btn" id="alignJustifyBtn" data-align="justify" title="По ширине">
+                <span class="align-icon align-justify">
+                    <span></span><span></span><span></span>
                 </span>
             </button>
 
             <div class="tb-separator"></div>
 
-            <!-- 12. Line spacing -->
+            <!-- 13. Line spacing -->
             <select id="lineSpacingSelect" title="Межстрочный интервал"></select>
 
             <div class="tb-separator"></div>
 
-            <!-- 13. Block background color -->
+            <!-- 14. Block background color -->
             <div class="color-btn-wrap">
                 <button class="tb-btn" id="bgColorBtn" title="Цвет заливки блока">
                     <span style="font-size:14px;">▮</span>
@@ -123,7 +121,7 @@
                 <div class="color-strip" style="background-color:#fff;"></div>
             </div>
 
-            <!-- 14. Font color -->
+            <!-- 15. Font color -->
             <div class="color-btn-wrap">
                 <button class="tb-btn" id="textColorBtn" title="Цвет шрифта">
                     <span style="font-size:14px;">A</span>
@@ -156,9 +154,22 @@
                 </button>
 
                 <!-- 2. Insert table (functional) -->
-                <button class="tool-btn" id="insertTableBtn">
-                    <span class="tool-icon">⊞</span>
-                    <span class="tool-label">Таблица <span class="chevron">▾</span></span>
+                <button class="tool-btn" id="insertTableBtn" title="Вставить таблицу">
+                    <span class="tool-icon">
+                        <svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+                            <g fill="none" stroke="currentColor" stroke-width="1.5">
+                                <rect x="3" y="3" width="18" height="18" rx="1"/>
+                                <line x1="7.5" y1="3" x2="7.5" y2="21"/>
+                                <line x1="12" y1="3" x2="12" y2="21"/>
+                                <line x1="16.5" y1="3" x2="16.5" y2="21"/>
+                                <line x1="3" y1="7.5" x2="21" y2="7.5"/>
+                                <line x1="3" y1="12" x2="21" y2="12"/>
+                                <line x1="3" y1="16.5" x2="21" y2="16.5"/>
+                            </g>
+                        </svg>
+                    </span>
+                    <span class="tool-label">Таблица</span>
+                    <span class="chevron">▾</span>
                 </button>
 
                 <!-- 3. Insert image (functional) -->

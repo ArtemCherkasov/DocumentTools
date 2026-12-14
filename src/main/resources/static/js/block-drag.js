@@ -26,13 +26,19 @@ export class BlockDrag {
         // Start drag on mousedown on a block
         $container.on('mousedown', '.block', (e) => {
             if ($(e.target).hasClass('resize-handle')) return;
-            if ($(e.target).hasClass('block-table-cell')) return; // let cell editing work
 
             const id = $(e.currentTarget).data('block-id');
             const block = this.model.getBlock(id);
             if (!block) return;
             if (block.editable === false) return; // locked
             if (this.pageView.isEditing(id)) return;
+
+            // Table cells are for editing: select the table, but do not start a drag.
+            // Tables are moved by dragging their border strips.
+            if ($(e.target).closest('.block-table-cell').length) {
+                if (this.model.selectedId !== id) this.selection.select(id);
+                return;
+            }
 
             this.selection.select(id);
 

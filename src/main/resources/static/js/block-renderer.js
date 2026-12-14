@@ -105,7 +105,11 @@ export class BlockRenderer {
             return;
         }
         if (block.type === 'table') {
-            if (!isEditing) this._renderTableContent($el, block);
+            if (isEditing) return;
+            // Skip rebuilding the table on pure geometry updates (e.g. drag)
+            if ($el.data('tableSignature') !== this._tableSignature(block)) {
+                this._renderTableContent($el, block);
+            }
             return;
         }
         if (isEditing) return;
@@ -116,8 +120,18 @@ export class BlockRenderer {
      * Render table content (rows, cols, cells, borders).
      * @private
      */
+    _tableSignature(block) {
+        const style = block.style || {};
+        return JSON.stringify([
+            block.rows, block.cols, block.borderWidth,
+            block.columnRatios, block.rowRatios, block.cells,
+            style.fontFamily, style.fontSize, style.bold, style.italic, style.textColor, style.align
+        ]);
+    }
+
     _renderTableContent($el, block) {
         $el.empty();
+        $el.data('tableSignature', this._tableSignature(block));
 
         const rows = block.rows || 1;
         const cols = block.cols || 1;
@@ -170,6 +184,16 @@ export class BlockRenderer {
         }
 
         $el.append($table);
+
+        // Border strips: dragging them moves the table without blocking cell editing
+        ['n', 'e', 's', 'w'].forEach(side => {
+            $el.append(
+                $('<div>')
+                    .addClass('table-drag-edge')
+                    .addClass('edge-' + side)
+                    .attr('data-edge', side)
+            );
+        });
     }
 
     renderHandles($el) {
